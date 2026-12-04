@@ -5,6 +5,7 @@ import io
 import os
 import re
 from html import escape
+from math import atan2, degrees, hypot, isfinite
 from functools import partial
 
 from fastapi import Depends, HTTPException, Request
@@ -39,16 +40,16 @@ GUIA_CONSULTA = (
 
 
 class Trazo(BaseModel):
-    x1: int
-    y1: int
-    x2: int
-    y2: int
+    x1: float
+    y1: float
+    x2: float
+    y2: float
     flecha: bool
 
 
 class Rotulo(BaseModel):
-    x: int
-    y: int
+    x: float
+    y: float
     texto: str
 
 
@@ -60,7 +61,7 @@ class Esquema(BaseModel):
 
 def dibujar_esquema(esquema):
     def punto(x, y):
-        return 30 + 54 * min(10, max(0, x)), 30 + 36 * min(10, max(0, y))
+        return 120 + 36 * min(10, max(0, x)), 30 + 36 * min(10, max(0, y))
 
     lineas = []
     for trazo in esquema.trazos[:100]:
@@ -83,9 +84,66 @@ def dibujar_esquema(esquema):
     )
 
 
+class Vector2D(BaseModel):
+    nombre: str
+    x: float
+    y: float
+
+
+class FuerzasConcurrentes(BaseModel):
+    vectores: list[Vector2D]
+    unidad: str
+
+
+def dibujar_fuerzas(datos):
+    vectores = [(v.nombre, v.x, v.y) for v in datos.vectores]
+    if not 1 <= len(vectores) <= 12 or any(
+        not (isfinite(x) and isfinite(y)) for _, x, y in vectores
+    ):
+        return None
+    vectores.append(("Resultante", sum(x for _, x, _ in vectores), sum(y for _, _, y in vectores)))
+    maximo = max(hypot(x, y) for _, x, y in vectores)
+    if not isfinite(maximo):
+        return None
+    altura = 408 + len(vectores) * 23
+    partes = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 {altura}">',
+        '<rect width="100%" height="100%" fill="white"/>',
+        '<g font-family="sans-serif" font-size="15" fill="#172c40">',
+        '<path d="M112 185H488M300 373V15" stroke="#8795a4" fill="none"/>',
+        '<text x="495" y="190">+x</text><text x="309" y="24">+y</text>',
+    ]
+    colores = ("#235daf", "#a93037", "#7445a2", "#9c4c13")
+    unidad = escape(datos.unidad[:16])
+    for indice, (nombre, x, y) in enumerate(vectores):
+        color = "#147449" if indice == len(vectores) - 1 else colores[indice % len(colores)]
+        magnitud = hypot(x, y)
+        if magnitud:
+            extremo_x = 300 + 155 * (x / maximo)
+            extremo_y = 185 - 155 * (y / maximo)
+            ancla = "start" if x >= 0 else "end"
+            etiqueta_x = extremo_x + (8 if x >= 0 else -8)
+            partes.append(
+                f'<defs><marker id="v{indice}" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto">'
+                f'<path d="M0 0L8 4L0 8Z" fill="{color}"/></marker></defs>'
+                f'<line x1="300" y1="185" x2="{extremo_x:.4f}" y2="{extremo_y:.4f}" '
+                f'stroke="{color}" stroke-width="2.5" marker-end="url(#v{indice})"/>'
+                f'<text x="{etiqueta_x:.2f}" y="{extremo_y - 7:.2f}" text-anchor="{ancla}" '
+                f'fill="{color}">{indice + 1}</text>'
+            )
+        direccion = f" · {degrees(atan2(y, x)):+.1f}°" if magnitud else ""
+        partes.append(
+            f'<text x="36" y="{392 + 23 * indice}" fill="{color}">'
+            f'{indice + 1}. {escape(nombre[:40])} · {magnitud:.4g} {unidad}{direccion}</text>'
+        )
+    partes.append("</g></svg>")
+    return "".join(partes)
+
+
 class Solucion(BaseModel):
     ejercicio: str
     viga: Viga | None = Field(description="Si se piden los esfuerzos en C o los diagramas de una viga horizontal con articulación y rodillo, solo cargas verticales y pares, transcribe su geometría y todas sus cargas en kN y m. Usa null para otros problemas o si no puedes leer los datos.")
+    fuerzas: FuerzasConcurrentes | None = Field(description="Para dibujar fuerzas concurrentes en 2D, incluye las fuerzas individuales con sus componentes x e y con signo y la unidad común. Usa null en otros casos. No incluyas la resultante.")
     esquemas: list[Esquema] | None = Field(description="Diagramas visuales pedidos, o null si no se piden, si la viga ya los genera o si faltan datos indispensables.")
     desarrollo: Desarrollo | None = Field(description="Desarrollo del ejercicio, o null si viga contiene el diagrama.")
 
@@ -125,13 +183,17 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
             "Un extremo libre no es un apoyo. No incluyas reacciones en las cargas externas. Cuando rellenes viga, "
             "usa desarrollo=null: el servidor calcula los valores y pasos a partir del dibujo. "
             + ("Para los diagramas solicitados distintos de vigas, rellena esquemas con trazos y rótulos "
-               "en una cuadrícula de 0 a 10, x crece a la derecha, y crece hacia abajo. "
+               "en una cuadrícula de 0 a 10 con la misma escala en ambos ejes, x a la derecha e y hacia abajo. "
+               "Respeta las proporciones de la geometría; para un triángulo equilátero ubica el vértice sobre el punto medio de la base. "
+               "Para fuerzas concurrentes en 2D, usa fuerzas con las mismas componentes del desarrollo, "
+               "sin redondeos intermedios. El servidor dibuja las fuerzas y calcula la resultante. "
+               "En ese caso usa esquemas para dibujos complementarios como la geometría y las cargas. "
                "Para circuitos, dibuja la topología fiel al original y separa un esquema de voltajes de nodo "
                "de otro con valores y flechas de corriente. Identifica los componentes, distingue las "
                "uniones y reserva espacio para etiquetas legibles. En gráficos, incluye ejes, escala y "
                "unidades. Verifica que los rótulos coincidan con los pasos y el resultado. "
                "Si un dato indispensable para dibujar es ilegible, indícalo en nota. "
-               if diagramar else "Usa esquemas=null. ")
+               if diagramar else "Usa esquemas=null y fuerzas=null. ")
             + "Una consulta anterior sirve para identificar la referencia; responde a la pregunta actual. "
             "Si un signo es ambiguo, declara la interpretación o da las alternativas. Si solo se solicitan "
             "los resultados, omite los pasos.",
@@ -162,6 +224,10 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
                 for esquema in (item.esquemas or [])[:3]
                 if esquema.trazos and esquema.rotulos
             ] if diagramar and not diagramas else []
+            if diagramar and not diagramas and item.fuerzas is not None:
+                svg_fuerzas = dibujar_fuerzas(item.fuerzas)
+                if svg_fuerzas:
+                    esquemas = esquemas[:2] + [{"titulo": "Diagrama de fuerzas a escala", "svg": svg_fuerzas}]
             if diagramar and not diagramas and not esquemas:
                 aviso = "No pude generar el diagrama visual para este ejercicio."
                 desarrollo = desarrollo.model_copy(update={"nota": " ".join(filter(None, [desarrollo.nota, aviso]))})
