@@ -4,6 +4,7 @@ import binascii
 import io
 import os
 import re
+from html import escape
 from functools import partial
 
 from fastapi import Depends, HTTPException, Request
@@ -37,9 +38,55 @@ GUIA_CONSULTA = (
 )
 
 
+class Trazo(BaseModel):
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+    flecha: bool
+
+
+class Rotulo(BaseModel):
+    x: int
+    y: int
+    texto: str
+
+
+class Esquema(BaseModel):
+    titulo: str
+    trazos: list[Trazo]
+    rotulos: list[Rotulo]
+
+
+def dibujar_esquema(esquema):
+    def punto(x, y):
+        return 30 + 54 * min(10, max(0, x)), 30 + 36 * min(10, max(0, y))
+
+    lineas = []
+    for trazo in esquema.trazos[:100]:
+        x1, y1 = punto(trazo.x1, trazo.y1)
+        x2, y2 = punto(trazo.x2, trazo.y2)
+        flecha = ' marker-end="url(#flecha)"' if trazo.flecha else ""
+        lineas.append(f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}"{flecha}/>')
+    rotulos = []
+    for rotulo in esquema.rotulos[:70]:
+        x, y = punto(rotulo.x, rotulo.y)
+        rotulos.append(f'<text x="{x}" y="{y}">{escape(rotulo.texto[:60])}</text>')
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 420">'
+        '<rect width="600" height="420" fill="white"/>'
+        '<defs><marker id="flecha" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">'
+        '<path d="M0 0L7 3.5L0 7Z" fill="#163658"/></marker></defs>'
+        '<g stroke="#163658" stroke-width="2">' + "".join(lineas) + '</g>'
+        '<g fill="#10263c" font-family="sans-serif" font-size="15" text-anchor="middle" '
+        'paint-order="stroke" stroke="white" stroke-width="4">' + "".join(rotulos) + '</g></svg>'
+    )
+
+
 class Solucion(BaseModel):
     ejercicio: str
     viga: Viga | None = Field(description="Si se piden los esfuerzos en C o los diagramas de una viga horizontal con articulación y rodillo, solo cargas verticales y pares, transcribe su geometría y todas sus cargas en kN y m. Usa null para otros problemas o si no puedes leer los datos.")
+    esquemas: list[Esquema] | None = Field(description="Diagramas visuales pedidos, o null si no se piden, si la viga ya los genera o si faltan datos indispensables.")
     desarrollo: Desarrollo | None = Field(description="Desarrollo del ejercicio, o null si viga contiene el diagrama.")
 
 
@@ -55,7 +102,7 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
     solo_lectura = re.search(r"\b(?:pistas?|traduce|transcribe|qu[eé] dice|sin (?:resolver|dar\w* (?:la|el) (?:resultado|respuesta))|"
                              r"no (?:me )?(?:lo resuelvas|resuelvas|digas|des|desveles))\b", peticion, re.I)
     diagramar = re.search(r"\b(?:diagramas?|gr[áa]fic[ao]s?|cuerpo libre|dcl|cortante|flector)\b", peticion, re.I)
-    if diagramar and re.search(r"\b(?:flujo|circuito|entidad|clases|venn|organigrama)\b", peticion, re.I):
+    if re.search(r"\b(?:sin diagramas|no (?:dibujes|muestres) diagramas)\b", peticion, re.I):
         diagramar = None
     if (resolver or diagramar) and not solo_lectura:
         modelo_ejercicios = os.environ.get("AURA_MODELO_EJERCICIOS", "gpt-5.4")
@@ -77,7 +124,15 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
             "intervalo de carga una sola vez y comprueba que sus límites y alturas coinciden con la figura. "
             "Un extremo libre no es un apoyo. No incluyas reacciones en las cargas externas. Cuando rellenes viga, "
             "usa desarrollo=null: el servidor calcula los valores y pasos a partir del dibujo. "
-            "Una consulta anterior sirve para identificar la referencia; responde a la pregunta actual. "
+            + ("Para los diagramas solicitados distintos de vigas, rellena esquemas con trazos y rótulos "
+               "en una cuadrícula de 0 a 10, x crece a la derecha, y crece hacia abajo. "
+               "Para circuitos, dibuja la topología fiel al original y separa un esquema de voltajes de nodo "
+               "de otro con valores y flechas de corriente. Identifica los componentes, distingue las "
+               "uniones y reserva espacio para etiquetas legibles. En gráficos, incluye ejes, escala y "
+               "unidades. Verifica que los rótulos coincidan con los pasos y el resultado. "
+               "Si un dato indispensable para dibujar es ilegible, indícalo en nota. "
+               if diagramar else "Usa esquemas=null. ")
+            + "Una consulta anterior sirve para identificar la referencia; responde a la pregunta actual. "
             "Si un signo es ambiguo, declara la interpretación o da las alternativas. Si solo se solicitan "
             "los resultados, omite los pasos.",
             text_format=Soluciones, input=entrada)
@@ -102,7 +157,16 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
                 raise HTTPException(502, "Faltó el resultado o el dato necesario para completar un ejercicio.")
             if solo_resultado:
                 desarrollo = desarrollo.model_copy(update={"pasos": []})
+            esquemas = [
+                {"titulo": esquema.titulo[:100], "svg": dibujar_esquema(esquema)}
+                for esquema in (item.esquemas or [])[:3]
+                if esquema.trazos and esquema.rotulos
+            ] if diagramar and not diagramas else []
+            if diagramar and not diagramas and not esquemas:
+                aviso = "No pude generar el diagrama visual para este ejercicio."
+                desarrollo = desarrollo.model_copy(update={"nota": " ".join(filter(None, [desarrollo.nota, aviso]))})
             ejercicios.append({"ejercicio": item.ejercicio, **desarrollo.model_dump(exclude={"lectura"}),
+                               **({"esquemas": esquemas} if esquemas else {}),
                                **({"diagramas": diagramas} if diagramas else {})})
             lineas = [item.ejercicio, *(paso.explicacion for paso in desarrollo.pasos), desarrollo.lectura]
             if desarrollo.nota and desarrollo.nota not in desarrollo.lectura:
