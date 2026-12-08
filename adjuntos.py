@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from uuid import UUID
 from ediciones_chat import ejecutar_edicion, cancelar
+from imagenes_ia import pedir_imagen
 from reels_chat import conectar_reels
 from formato_chat import lienzo_pedido
 from estatica_vigas import Viga, desarrollar_viga
@@ -337,14 +338,13 @@ def procesar(tipo, datos, texto, cliente, modelo, modo="editar"):
             raise HTTPException(503, "La edición con IA no está configurada.")
         medidas = formato_imagen(texto) or medidas_originales
         imagen.save(salida, "PNG")
-        resultado = cliente.with_options(timeout=150, max_retries=0).images.edit(
-            model="gpt-image-1.5", image=("foto.png", salida.getvalue(), "image/png"),
+        resultado = pedir_imagen(cliente, image=("foto.png", salida.getvalue(), "image/png"),
             prompt=("Aplica solo los cambios pedidos. Conserva la identidad y los rasgos de cada persona de la foto "
                     "salvo que la petición indique expresamente un cambio específico. Para un ajuste de letras, "
                     "localiza el bloque por su frase, función o ubicación y modifica solo ese bloque en la "
                     "imagen de referencia. Respeta las palabras, el idioma, la identidad de la marca y los "
                     "otros elementos. Interpreta más chico o más grande de manera proporcional. Petición: " + texto),
-            size=lienzo_modelo(medidas), input_fidelity="high", quality="medium", output_format="jpeg", n=1)
+            size=lienzo_modelo(medidas))
         if not resultado.data or not resultado.data[0].b64_json:
             raise HTTPException(502, "El editor no devolvió la foto.")
         return Response(ajustar_lienzo(base64.b64decode(resultado.data[0].b64_json, validate=True), medidas),
@@ -375,8 +375,7 @@ def generar_diseno(texto, cliente):
         raise HTTPException(503, "La generación de diseños no está configurada.")
     medidas = formato_imagen(texto)
     try:
-        resultado = cliente.with_options(timeout=150, max_retries=0).images.generate(
-            model="gpt-image-1.5", quality="medium", size=lienzo_modelo(medidas), output_format="jpeg", n=1,
+        resultado = pedir_imagen(cliente, size=lienzo_modelo(medidas),
             prompt=("Crea la imagen final solicitada. En flyers, elige automáticamente tamaños de letra que "
                     "encajen en el diseño: destaca el titular y deja legibles los detalles. Escribe los textos "
                     "visibles en el idioma o los idiomas pedidos, independientemente del idioma del mensaje. "
@@ -386,6 +385,8 @@ def generar_diseno(texto, cliente):
         if not resultado.data or not resultado.data[0].b64_json:
             raise ValueError
         contenido = ajustar_lienzo(base64.b64decode(resultado.data[0].b64_json, validate=True), medidas)
+    except HTTPException:
+        raise
     except Exception as exc:
         codigo = getattr(exc, "status_code", None)
         raise HTTPException(422 if codigo == 400 else 502, "No se pudo generar el diseño.") from None

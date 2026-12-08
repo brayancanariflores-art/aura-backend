@@ -1,12 +1,14 @@
+import base64
 import io
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from fastapi import HTTPException
 from PIL import Image, ImageDraw
 
-from adjuntos import Solucion, Soluciones, procesar
+from adjuntos import Solucion, Soluciones, generar_diseno, procesar
 from soluciones import Desarrollo, Paso
 from ediciones_chat import cancelar, ejecutar_edicion
 
@@ -19,6 +21,39 @@ class EdicionAdjuntos(unittest.TestCase):
         muestra = io.BytesIO()
         im.save(muestra, "JPEG")
         self.datos = muestra.getvalue()
+
+    @patch.dict("os.environ", {"AURA_MODELO_IMAGEN": ""})
+    def test_editor_envia_la_foto_y_devuelve_un_jpeg_en_su_tamano(self):
+        cliente = Mock()
+        editor = cliente.with_options.return_value.images
+        respuesta = SimpleNamespace(data=[SimpleNamespace(b64_json=base64.b64encode(self.datos).decode())])
+        editor.edit.return_value = respuesta
+        pedido = "Mejora la luz y conserva el encuadre."
+        salida = procesar("image/jpeg", self.datos, pedido, cliente, "test")
+        parametros = editor.edit.call_args.kwargs
+        self.assertEqual(parametros["model"], "gpt-image-2.6-flare")
+        self.assertNotIn("input_fidelity", parametros)
+        self.assertIn(pedido, parametros["prompt"])
+        nombre, datos, tipo = parametros["image"]
+        self.assertEqual((nombre, tipo), ("foto.png", "image/png"))
+        with Image.open(io.BytesIO(datos)) as enviada, Image.open(io.BytesIO(salida.body)) as recibida:
+            self.assertEqual(enviada.size, (130, 120))
+            self.assertEqual((recibida.format, recibida.size), ("JPEG", enviada.size))
+        self.assertEqual(salida.media_type, "image/jpeg")
+
+    @patch.dict("os.environ", {"AURA_MODELO_IMAGEN": "modelo-de-prueba"})
+    def test_modelo_configurado_y_error_de_disponibilidad(self):
+        cliente = Mock()
+        servicio = cliente.with_options.return_value.images
+        error = RuntimeError("detalle privado")
+        error.status_code, error.code = 400, "model_not_found"
+        servicio.generate.side_effect = error
+        with self.assertRaises(HTTPException) as fallo, self.assertLogs("imagenes_ia", level="WARNING") as registro:
+            generar_diseno("Dibuja un círculo.", cliente)
+        self.assertEqual(servicio.generate.call_args.kwargs["model"], "modelo-de-prueba")
+        self.assertNotIn("image", servicio.generate.call_args.kwargs)
+        self.assertEqual(fallo.exception.status_code, 503)
+        self.assertNotIn("detalle privado", str(registro.output) + fallo.exception.detail)
 
     def test_marca_y_revision_conservan_la_figura(self):
         salida = procesar("image/jpeg", self.datos, "Marca de agua", None, "test", "marca")
