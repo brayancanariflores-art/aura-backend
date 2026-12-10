@@ -4578,7 +4578,7 @@ def autonomia_lecciones(proyecto, limite=8):
             (proyecto, min(limite, 20))).fetchall()
         notas = conn.execute('''SELECT e.puntuacion, e.observaciones_json
             FROM evaluaciones_autonomas e JOIN misiones_agente m ON m.id=e.mision_id
-            WHERE m.proyecto=? ORDER BY e.creado DESC LIMIT ?''',
+            WHERE m.proyecto=? ORDER BY e.creado DESC, e.rowid DESC LIMIT ?''',
             (proyecto, min(limite, 20))).fetchall()
     return {'resultados_previos': [
         {'resultado_reportado': f[0][:500], 'evidencia_reportada': f[1][:500],
@@ -4645,14 +4645,27 @@ def autonomia_ejecutar_ciclo(oid, max_pasos=5, forzar=False):
                 raise HTTPException(status_code=409, detail='Fecha de ciclo anterior invalida')
         lecciones = autonomia_lecciones(objetivo['proyecto'])
         # Mantener el objetivo humano literal y enviar sus antecedentes por separado.
-        contexto = json.dumps(lecciones, ensure_ascii=False)[:2800]
+        # Priorizar la última corrección humana y alternar con resultados.
+        # Conservar registros completos dentro del presupuesto de contexto.
+        seleccion = {'evaluaciones_humanas': [], 'resultados_previos': []}
+        contexto = json.dumps(seleccion, ensure_ascii=False)
+        for indice in range(max(len(lista) for lista in lecciones.values())):
+            for clave, incluidos in seleccion.items():
+                if indice >= len(lecciones[clave]):
+                    continue
+                incluidos.append(lecciones[clave][indice])
+                propuesta = json.dumps(seleccion, ensure_ascii=False)
+                if len(propuesta) <= 2800:
+                    contexto = propuesta
+                else:
+                    incluidos.pop()
         solicitud = SolicitudMisionAgente(proyecto=objetivo['proyecto'],
                                          objetivo=objetivo['objetivo'],
                                          max_pasos=max_pasos, iteraciones=1)
         salida = _generar_mision_agente(solicitud, experiencias=contexto)
         cid = 'aura_ciclo_' + uuid.uuid4().hex
-        detalle = {'lecciones_consultadas': len(lecciones['resultados_previos']),
-                   'evaluaciones_humanas_consultadas': len(lecciones['evaluaciones_humanas']),
+        detalle = {'lecciones_consultadas': len(seleccion['resultados_previos']),
+                   'evaluaciones_humanas_consultadas': len(seleccion['evaluaciones_humanas']),
                    'plan_auditoria': salida['auditoria'], 'ejecucion_externa': False}
         with AGENT_LOCK, agente_db() as conn:
             mid = _guardar_mision_agente(conn, objetivo['objetivo'], salida)
