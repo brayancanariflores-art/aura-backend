@@ -1,12 +1,14 @@
+import base64
 import io
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from fastapi import HTTPException
 from PIL import Image, ImageDraw
 
-from adjuntos import Solucion, Soluciones, procesar
+from adjuntos import Solucion, Soluciones, generar_diseno, procesar
 from soluciones import Desarrollo, Paso
 from ediciones_chat import cancelar, ejecutar_edicion
 
@@ -19,6 +21,60 @@ class EdicionAdjuntos(unittest.TestCase):
         muestra = io.BytesIO()
         im.save(muestra, "JPEG")
         self.datos = muestra.getvalue()
+
+    @patch.dict("os.environ", {"AURA_MODELO_IMAGEN": ""})
+    def test_editor_envia_la_foto_y_devuelve_un_jpeg_en_su_tamano(self):
+        cliente = Mock()
+        editor = cliente.with_options.return_value.images
+        respuesta = SimpleNamespace(data=[SimpleNamespace(b64_json=base64.b64encode(self.datos).decode())])
+        editor.edit.return_value = respuesta
+        pedido = "Mejora la luz y conserva el encuadre."
+        salida = procesar("image/jpeg", self.datos, pedido, cliente, "test")
+        parametros = editor.edit.call_args.kwargs
+        self.assertEqual(parametros["model"], "gpt-image-2.6-flare")
+        self.assertNotIn("input_fidelity", parametros)
+        self.assertIn(pedido, parametros["prompt"])
+        nombre, datos, tipo = parametros["image"]
+        self.assertEqual((nombre, tipo), ("foto.png", "image/png"))
+        with Image.open(io.BytesIO(datos)) as enviada, Image.open(io.BytesIO(salida.body)) as recibida:
+            self.assertEqual(enviada.size, (130, 120))
+            self.assertEqual((recibida.format, recibida.size), ("JPEG", enviada.size))
+        self.assertEqual(salida.media_type, "image/jpeg")
+
+    @patch.dict("os.environ", {"AURA_MODELO_IMAGEN": "modelo-de-prueba"})
+    def test_modelo_configurado_y_error_de_disponibilidad(self):
+        cliente = Mock()
+        servicio = cliente.with_options.return_value.images
+        error = RuntimeError("detalle privado")
+        error.status_code, error.code = 400, "model_not_found"
+        servicio.generate.side_effect = error
+        with self.assertRaises(HTTPException) as fallo, self.assertLogs("imagenes_ia", level="WARNING") as registro:
+            generar_diseno("Dibuja un círculo.", cliente)
+        self.assertEqual(servicio.generate.call_args.kwargs["model"], "modelo-de-prueba")
+        self.assertNotIn("image", servicio.generate.call_args.kwargs)
+        self.assertEqual(fallo.exception.status_code, 503)
+        self.assertNotIn("detalle privado", str(registro.output) + fallo.exception.detail)
+
+    def test_solo_reintenta_limite_temporal_explicito(self):
+        from imagenes_ia import pedir_imagen
+        for codigo, estado, intentos in [("rate_limit_exceeded", 429, 2),
+                                         ("insufficient_quota", 429, 1),
+                                         ("otro", 429, 1), ("timeout", 504, 1)]:
+            with self.subTest(codigo=codigo), patch("imagenes_ia.time.sleep") as espera:
+                cliente = Mock()
+                servicio = cliente.with_options.return_value.images
+                error = RuntimeError("sin datos del usuario")
+                error.code, error.status_code = codigo, estado
+                servicio.edit.side_effect = [error, "respuesta"]
+                args = (cliente, "Iluminar", "1024x1024")
+                if intentos == 2:
+                    self.assertEqual(pedir_imagen(*args, image=self.datos), "respuesta")
+                else:
+                    with self.assertRaises(HTTPException if estado == 429 else RuntimeError):
+                        pedir_imagen(*args, image=self.datos)
+                self.assertEqual(servicio.edit.call_count, intentos)
+                self.assertEqual(espera.call_count, intentos-1)
+                self.assertEqual(cliente.with_options.call_args.kwargs["max_retries"], 0)
 
     def test_marca_y_revision_conservan_la_figura(self):
         salida = procesar("image/jpeg", self.datos, "Marca de agua", None, "test", "marca")
@@ -45,10 +101,10 @@ class EdicionAdjuntos(unittest.TestCase):
             def parse(self, **datos):
                 self.consulta = datos
                 return SimpleNamespace(output_parsed=Soluciones(ejercicios=[
-                    Solucion(ejercicio="1", viga=None, desarrollo=Desarrollo(
+                    Solucion(ejercicio="1", viga=None, fuerzas=None, esquemas=None, desarrollo=Desarrollo(
                         pasos=[Paso(explicacion="Dividimos ambos lados entre dos.", formula=r"x=\frac{6}{2}")],
                         exacto="x=3", aproximacion="", nota="", lectura="Respuesta: x = 3.")),
-                    Solucion(ejercicio="2", viga=None, desarrollo=Desarrollo(pasos=[], exacto="", aproximacion="",
+                    Solucion(ejercicio="2", viga=None, fuerzas=None, esquemas=None, desarrollo=Desarrollo(pasos=[], exacto="", aproximacion="",
                         nota="Falta la longitud de la viga.", lectura="Falta la longitud de la viga."))]))
             def create(self, **datos):
                 return SimpleNamespace(output_text="Identifica los apoyos primero.")

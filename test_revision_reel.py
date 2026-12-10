@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from estudio_medios import ejecutar, entrada_video
-from reels_chat import conectar_reels, huella_medios
+from reels_chat import conectar_reels, huella_medios, renderizar_reel
 
 
 class RevisionReelTest(unittest.TestCase):
@@ -33,7 +33,14 @@ class RevisionReelTest(unittest.TestCase):
             (carpeta / "escenas.jpg").touch()
             return Path(shutil.copyfile(self.video, carpeta / "salida.mp4"))
 
-        with patch("reels_chat.preparar_reel", side_effect=renderizar), TestClient(app) as chat:
+        # El proceso hijo no hereda el mock del proveedor. Ejecutar el mismo
+        # render y sus controles aquí, conservando las rutas HTTP y los ficheros.
+        def trabajador(identificador, accion, *, destino, texto, modelo):
+            self.assertEqual((identificador, accion), (Path(destino).name, "reel"))
+            renderizar_reel(Path(destino), texto, None, modelo)
+
+        with patch("reels_chat.ejecutar_edicion", side_effect=trabajador), \
+                patch("reels_chat.preparar_reel", side_effect=renderizar), TestClient(app) as chat:
             primero, segundo = str(uuid4()), str(uuid4())
             for pedido in ({"texto": "Crea un reel vertical", "id": primero},
                            {"texto": "Cambia el fondo", "id": segundo, "anterior": primero}):
