@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 from html import unescape
 
+import revision_chat
 import chromadb
 import uvicorn
 from fastapi import FastAPI, HTTPException, Depends
@@ -3667,7 +3668,7 @@ def plan_avanzado(peticion: PeticionPlanAvanzado, _auth=Depends(autorizar)):
     return _generar_plan_avanzado(peticion)
 
 
-def _generar_plan_avanzado(peticion, *, contexto_revision=None, experiencias=None):
+def _generar_plan_avanzado(peticion, *, contexto_revision=None, experiencias=None, opciones_chat=None):
     proyecto = proyecto_validado(peticion.proyecto)
     if not proyecto:
         raise HTTPException(status_code=422, detail='Proyecto no reconocido')
@@ -3682,7 +3683,12 @@ def _generar_plan_avanzado(peticion, *, contexto_revision=None, experiencias=Non
         'evidencia_ids, dependencias_indices, prioridad [alta, media, baja], '
         'beneficio, riesgo, incertidumbre, criterio_verificacion), '
         'riesgos_globales y preguntas_pendientes. '
-        'Cada dependencia es un indice anterior de la lista; nunca ejecutes acciones.',
+        'Cada dependencia es un indice anterior de la lista; nunca ejecutes acciones.' +
+        (f' Incluye opciones, lista de {opciones_chat} alternativas distintas para el objetivo. '
+         'Cada objeto contiene accion, cuando_elegir (criterio observable para decidir) y tarea_id '
+         '(ID de una tarea citada en los pasos). Comprueba cada requisito del objetivo. '
+         'No deduzcas porcentajes ni contenido de informes a partir del estado de una tarea.'
+         if opciones_chat is not None else ''),
         {'proyecto': proyecto, 'objetivo': peticion.objetivo,
          'tareas': evidencia.get('inventario', [])[:80],
          'memorias': [{'id': r['id'], 'contenido': r['contenido']} for r in recuerdos[:10]],
@@ -3728,6 +3734,7 @@ def _generar_plan_avanzado(peticion, *, contexto_revision=None, experiencias=Non
                       'ejecutado': False, 'autorizado': False})
     return {'motor_evolucion': '5.2-integrado', 'modo': 'solo_lectura',
             'proyecto': proyecto, 'objetivo': peticion.objetivo,
+            **({'opciones': plan.get('opciones')} if opciones_chat is not None else {}),
             'diagnostico_provisional': str(plan.get('diagnostico') or '')[:1500],
             'pasos': pasos, 'riesgos_globales': normalizar_lista_texto(plan.get('riesgos_globales')),
             'preguntas_pendientes': normalizar_lista_texto(plan.get('preguntas_pendientes')),
@@ -3867,7 +3874,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     # Una revisión solicitada expresamente es de lectura, aun si el objetivo
     # contiene verbos de acción. No crea misiones ni memorias automáticas.
     if re.match(r"^(?:aura )?(?:(?:prepara|haz|dame|elabora|genera|quiero) (?:un |el )?)?plan revisado\b",
-                normal_pregunta):
+                normal_pregunta) or (
+            revision_chat.consulta_decision(normal_pregunta) and proyectos_mencionados(pregunta)):
         respuesta = _plan_revisado_chat(pregunta)
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", respuesta)
@@ -4264,13 +4272,14 @@ def ciclo_cognitivo(peticion: PeticionCicloCognitivo, _auth=Depends(autorizar)):
     return _revisar_ciclo_cognitivo(peticion)
 
 
-def _revisar_ciclo_cognitivo(peticion, *, experiencias=None):
+def _revisar_ciclo_cognitivo(peticion, *, experiencias=None, opciones_chat=None):
     proyecto = proyecto_validado(peticion.proyecto)
     if not proyecto:
         raise HTTPException(status_code=422, detail='Proyecto no reconocido')
     entrada = PeticionPlanAvanzado(proyecto=proyecto, objetivo=peticion.objetivo,
                                   max_pasos=peticion.max_pasos)
-    inicial = _generar_plan_avanzado(entrada, experiencias=experiencias)
+    extras = {} if opciones_chat is None else {'opciones_chat': opciones_chat}
+    inicial = _generar_plan_avanzado(entrada, experiencias=experiencias, **extras)
     auditoria_inicial = _auditar_plan_estructural(inicial)
     revisiones = []
     actual = inicial
@@ -4290,12 +4299,16 @@ def _revisar_ciclo_cognitivo(peticion, *, experiencias=None):
         revisiones.append({'iteracion': vuelta + 1, 'debilidades': debilidades,
                            'alternativas': alternativas, 'preguntas_para_humano': preguntas,
                            'juicio_provisional': str(critica.get('juicio_provisional') or '')[:800]})
+        pendientes = {}
+        if opciones_chat is not None:
+            pendientes['omisiones_chat'] = revision_chat.omisiones(
+                actual, opciones_chat, normalizar_recuerdo, es_informacion_segura)
         candidato = _generar_plan_avanzado(
             entrada, contexto_revision={'errores_estructurales': _auditar_plan_estructural(actual)['observaciones'][:20],
                                          'rechazo_previo': rechazo_previo,
                                          'debilidades': debilidades[:3],
-                                         'alternativas': alternativas[:3]},
-            experiencias=experiencias)
+                                         'alternativas': alternativas[:3], **pendientes},
+            experiencias=experiencias, **extras)
         auditoria_candidato = _auditar_plan_estructural(candidato)
         def cobertura(plan):
             pasos = plan.get('pasos') if isinstance(plan, dict) else None
@@ -4310,6 +4323,9 @@ def _revisar_ciclo_cognitivo(peticion, *, experiencias=None):
         rechazo_previo = []
         if not auditoria_candidato['estructura_valida']:
             rechazo_previo.append('estructura_invalida')
+        if (opciones_chat is not None and revision_chat.porcentaje_sin_fuente(candidato)
+                and not revision_chat.porcentaje_sin_fuente(actual)):
+            rechazo_previo.append('porcentaje_sin_fuente')
         if nuevos < previos:
             rechazo_previo.append('reduccion_de_pasos')
         if not referencias.issubset(propuestas):
@@ -4339,15 +4355,21 @@ def _plan_revisado_chat(pregunta):
     proyecto = proyecto_explicito(pregunta)
     if not proyecto:
         return "Indica un solo proyecto registrado para preparar el plan revisado."
-    if not listar_tareas(proyecto, None):
+    tareas = listar_tareas(proyecto, None)
+    if not tareas:
         return f"No hay tareas registradas en {proyecto}. ¿Qué tarea quieres tomar como punto de partida?"
+    objetivo = normalizar_recuerdo(pregunta)
+    cantidad = revision_chat.cantidad_opciones(objetivo)
+    if cantidad > 5:
+        return "Puedo comparar hasta cinco opciones por revisión. ¿Cuáles priorizamos?"
+    informe = bool(re.search(r"\binformes?\b", objetivo))
     # El cliente web espera 45 s. Reservar margen para la red y la respuesta.
     token = _limite_plan_chat.set(monotonic() + 37)
     try:
         _, contexto = _seleccionar_experiencias(autonomia_lecciones(proyecto))
         ciclo = _revisar_ciclo_cognitivo(PeticionCicloCognitivo(
             proyecto=proyecto, objetivo=pregunta, max_pasos=4, iteraciones=1),
-            experiencias=contexto)
+            experiencias=contexto, opciones_chat=cantidad)
     except HTTPException as exc:
         if exc.status_code not in (502, 503, 504):
             raise
@@ -4356,17 +4378,20 @@ def _plan_revisado_chat(pregunta):
         _limite_plan_chat.reset(token)
     plan = ciclo["plan_revisado"]
     if not ciclo["auditoria_final"]["estructura_valida"]:
-        dudas = plan.get("preguntas_pendientes", [])
-        return ("Faltan referencias o criterios para verificar el plan. " +
-                (dudas[0] if dudas else "¿Qué resultado necesitas comprobar primero?"))
-    salida = [f"Plan propuesto para {proyecto}. No ejecuté ninguna tarea."]
+        return "Faltan referencias o criterios para verificar el plan. ¿Qué resultado necesitas comprobar primero?"
+    if revision_chat.porcentaje_sin_fuente(plan):
+        return "No pude verificar el porcentaje de avance. ¿Puedes compartir la fuente y las cantidades correspondientes?"
+    evidencia = evidencia_autonomia(proyecto, tareas)
+    salida = [f"Plan propuesto para {proyecto}. No ejecuté ninguna tarea.",
+              f"El registro muestra {evidencia['pendientes']} tareas pendientes y "
+              f"{evidencia['completadas']} completadas. Las prioridades son propuestas."]
     for paso in plan["pasos"]:
         deps = ", ".join(str(i + 1) for i in paso["dependencias_indices"])
         orden = f" (después de {deps})" if deps else ""
         salida.append(f'{paso["indice"] + 1}. {paso["descripcion"]}{orden}\n'
                       f'Cómo comprobarlo: {paso["criterio_verificacion"]}')
-    if plan["preguntas_pendientes"]:
-        salida.append(plan["preguntas_pendientes"][0])
+    salida.extend(revision_chat.cierre(plan, ciclo["plan_inicial"], cantidad, informe,
+                                       normalizar_recuerdo, es_informacion_segura))
     return "\n\n".join(salida)
 
 
