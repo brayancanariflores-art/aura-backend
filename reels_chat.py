@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from estudio_medios import MEDIDAS, ejecutar, entrada_video, reel_narrado
 from ediciones_chat import ejecutar_edicion
+from imagenes_ia import pedir_imagen
 from formato_chat import lienzo_pedido
 from marca_video import editar_marca
 from tamano_marca import solo_tamano
@@ -145,18 +146,15 @@ def preparar_reel(carpeta, texto, cliente, modelo):
                    + "\n".join(f"Panel {i+1}: {e['visual']}" for i, e in enumerate(escenas)))
     original = carpeta / "original.jpg"
     laminas = carpeta / "escenas.jpg"
-    imagenes = cliente.with_options(timeout=150, max_retries=0).images
     misma_distribucion = previo and (previo["medidas"][0] > previo["medidas"][1]) == horizontal
     if previo and misma_distribucion and guion.get("cambiar_imagenes") is False:
         shutil.copyfile(original, laminas)
     else:
-        opciones = dict(model="gpt-image-1.5", size=lienzo, quality="medium", output_format="jpeg", n=1)
         if previo:
-            imagen = imagenes.edit(image=("original.jpg", original.read_bytes(), "image/jpeg"),
-                                   prompt="Edita estas tres tomas conservando lo que no se pide cambiar. " + instruccion,
-                                   input_fidelity="high", **opciones)
+            imagen = pedir_imagen(cliente, "Edita estas tres tomas conservando lo que no se pide cambiar. " + instruccion,
+                                  lienzo, image=("original.jpg", original.read_bytes(), "image/jpeg"))
         else:
-            imagen = imagenes.generate(prompt=instruccion, **opciones)
+            imagen = pedir_imagen(cliente, instruccion, lienzo)
         laminas.write_bytes(base64.b64decode(imagen.data[0].b64_json, validate=True))
     (carpeta / "version.json").write_text(json.dumps({"guion": guion, "medidas": medidas}))
     with Image.open(laminas) as tira:

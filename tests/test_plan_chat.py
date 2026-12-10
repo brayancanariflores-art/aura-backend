@@ -1,0 +1,117 @@
+"""Pruebas de la ruta autenticada con datos temporales y proveedor local."""
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+import unittest
+from unittest.mock import patch
+import uuid
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+
+class Servicio(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        datos = self.rfile.read(int(self.headers['Content-Length']))
+        if self.path == '/v1/images/edits':
+            self.server.fotos.append(datos)
+            respuesta = {'created': 1, 'data': [{'b64_json': self.server.foto}]}
+        elif self.path == '/v1/chat/completions':
+            consulta = json.loads(json.loads(datos)['messages'][-1]['content'])
+            self.server.entradas.append(consulta)
+            if 'observaciones_para_revision' in consulta:
+                criterio = 'Cotejar la etiqueta' if consulta['observaciones_para_revision'] else ''
+                plan = {'pasos': [{'tipo': 'revisar_tarea_existente', 'descripcion': 'Verificar etiqueta',
+                                   'criterio_verificacion': criterio, 'evidencia_ids': [consulta['tareas'][0]['id']]}]}
+            else:
+                plan = {'debilidades': ['Falta el criterio']}
+            respuesta = {'model': 'prueba', 'object': 'chat.completion', 'id': 'test', 'created': 1,
+                         'choices': [{'index': 0, 'finish_reason': 'stop', 'message': {
+                             'role': 'assistant', 'content': json.dumps(plan)}}]}
+        else:
+            self.send_error(404)
+            return
+        cuerpo = json.dumps(respuesta).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(cuerpo)))
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+
+class ChatPrivado(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        carpeta = cls.enterClassContext(TemporaryDirectory())
+        servidor = cls.enterClassContext(ThreadingHTTPServer(('127.0.0.1', 0), Servicio))
+        cls.servicio = servidor
+        servidor.entradas, servidor.fotos = [], []
+        Thread(target=servidor.serve_forever, daemon=True).start()
+        cls.addClassCleanup(servidor.shutdown)
+        cls.enterClassContext(patch.dict(os.environ, {
+            'AURA_DATA_DIR': carpeta, 'AURA_ACCESS_TOKEN': 'solo-pruebas',
+            'OPENAI_API_KEY': 'prueba-local', 'OPENAI_MODEL': 'prueba',
+            'OPENAI_BASE_URL': f'http://127.0.0.1:{servidor.server_port}/v1',
+            'AURA_MODELO_IMAGEN': '', 'ANONYMIZED_TELEMETRY': 'False',
+            'NO_PROXY': '127.0.0.1,localhost'}))
+        ruta = Path(__file__).resolve().parents[1] / 'main.py'
+        spec = importlib.util.spec_from_file_location('aura_temporal', ruta)
+        cls.aura = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.aura)
+        cls.chat = cls.enterClassContext(TestClient(cls.aura.app))
+        cls.headers = {'Authorization': 'Bearer solo-pruebas'}
+        cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
+        cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
+
+    def test_plan_por_chat_aislado(self):
+        pedido = {'texto': 'AURA, prepara un plan revisado para Proyecto Centinela', 'progresivo': True}
+        tareas = self.aura.listar_tareas(None, None)
+        self.assertEqual(self.chat.post('/chat', json=pedido).status_code, 401)
+        self.servicio.entradas.clear()
+        respuesta = self.chat.post('/chat', json=pedido, headers=self.headers)
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertIn('Cotejar la etiqueta', respuesta.json()['respuesta'])
+        self.assertEqual(len(self.servicio.entradas), 3)
+        self.assertNotIn('referencia ajena', json.dumps(self.servicio.entradas))
+        self.assertTrue(self.servicio.entradas[-1]['observaciones_para_revision']['errores_estructurales'])
+        self.assertEqual(tareas, self.aura.listar_tareas(None, None))
+        self.assertEqual(self.aura.listar_recuerdos(), [])
+        with self.aura.agente_db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM misiones_agente').fetchone()[0], 0)
+
+    def test_plan_sin_evidencias_o_ambiguo(self):
+        for proyecto, texto in [('Estrella Azul y Proyecto Centinela', 'un solo proyecto'),
+                                ('Nebulosa Digital', 'No hay tareas')]:
+            with self.subTest(proyecto=proyecto):
+                self.servicio.entradas.clear()
+                r = self.chat.post('/chat', headers=self.headers, json={'texto':'Plan revisado para ' + proyecto})
+                self.assertIn(texto, r.json()['respuesta'])
+                self.assertFalse(self.servicio.entradas)
+
+    def test_foto_con_trabajador_y_sdk(self):
+        imagen = io.BytesIO()
+        Image.new('RGB', (120, 100), 'navy').save(imagen, 'JPEG')
+        self.servicio.foto = base64.b64encode(imagen.getvalue()).decode()
+        headers = dict(self.headers, **{'Content-Type': 'image/jpeg', 'X-Aura-Trabajo': str(uuid.uuid4()),
+                       'X-Aura-Instruccion': base64.b64encode(b'Aclara la imagen').decode()})
+        r = self.chat.post('/chat/adjunto', headers=headers, content=imagen.getvalue())
+        self.assertEqual(r.status_code, 200, r.content[:150])
+        self.assertEqual(r.headers['content-type'], 'image/jpeg')
+        with Image.open(io.BytesIO(r.content)) as foto:
+            self.assertEqual(foto.size, (120, 100))
+        self.assertEqual(len(self.servicio.fotos), 1)
+        for dato in (b'foto.png', b'image/png', b'Aclara la imagen', b'gpt-image-2.6-flare'):
+            self.assertIn(dato, self.servicio.fotos[0])
+
+
+if __name__ == '__main__':
+    unittest.main()
