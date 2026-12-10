@@ -1,0 +1,91 @@
+"""Controles de presentación para planes de proyecto de solo lectura."""
+import re
+from difflib import SequenceMatcher
+
+_PORCENTAJE = re.compile(r"%|％|\bpor\s*(?:ciento|cien)\b", re.I)
+
+
+def cantidad_opciones(texto):
+    if re.search(r"\b(?:sin|no (?:quiero|incluyas|propongas)) (?:alternativas|opciones)\b", texto):
+        return 0
+    m = re.search(r"\b(una|dos|tres|cuatro|cinco|\d{1,3}) (?:sola )?(?:alternativas?|opciones?|soluciones?)\b", texto)
+    if not m:
+        return 2
+    valor = m[1]
+    return int(valor) if valor.isdigit() else 'cero una dos tres cuatro cinco'.split().index(valor)
+
+
+def opciones_validas(plan, normalizar, seguro):
+    opciones = []
+    claves = []
+    refs = {ref for paso in plan['pasos'] for ref in paso['evidencia_ids']}
+    candidatas = plan.get('opciones')
+    if not isinstance(candidatas, list):
+        return []
+    for item in candidatas[:10]:
+        if not isinstance(item, dict) or str(item.get('tarea_id')) not in refs:
+            continue
+        accion, criterio = item.get('accion'), item.get('cuando_elegir')
+        if not all(seguro(x) and not _PORCENTAJE.search(x) for x in (accion, criterio)):
+            continue
+        clave = re.sub(r'^(?:alternativa|opcion) \w+ ', '', normalizar(accion))
+        if not clave or any(SequenceMatcher(None, clave, otra).ratio() >= .88 for otra in claves):
+            continue
+        claves.append(clave)
+        opciones.append((accion.strip(), criterio.strip()))
+    return opciones
+
+
+def porcentaje_sin_fuente(plan):
+    # El planificador recibe descripciones de tareas, no el documento original.
+    return any(_PORCENTAJE.search(p[k]) for p in plan['pasos']
+               for k in ('descripcion', 'criterio_verificacion'))
+
+
+def omisiones(plan, cantidad, normalizar, seguro):
+    faltas = []
+    if len(opciones_validas(plan, normalizar, seguro)) < cantidad:
+        faltas.append(f'Incluir {cantidad} opciones distintas con tarea_id válido y cuándo elegir cada una.')
+    if porcentaje_sin_fuente(plan):
+        faltas.append('Quitar porcentajes sin documento verificable y pedir la fuente.')
+    return faltas
+
+
+def cierre(plan, inicial, cantidad, informe, normalizar, seguro):
+    lineas = []
+    if cantidad:
+        opciones = opciones_validas(plan, normalizar, seguro)
+        if plan is not inicial and len(opciones) < cantidad:
+            previas = opciones_validas(inicial, normalizar, seguro)
+            refs = {ref for p in plan['pasos'] for ref in p['evidencia_ids']}
+            if len(previas) >= cantidad and all(ref in refs for p in inicial['pasos'] for ref in p['evidencia_ids']):
+                opciones = previas
+        if len(opciones) < cantidad:
+            # Solo ofrecer métodos de verificación, sin atribuirlos al modelo ni al informe.
+            lineas.append('Faltan alternativas verificables para resolver la tarea. Propongo estas vías para reunir evidencia.')
+            opciones = [
+                ('Contrastar la meta con el informe fechado.' if informe else 'Revisar el registro original de la tarea.',
+                 'Si tienes la fuente, compara el resultado esperado con el observado y anota las diferencias.'),
+                ('Hacer una prueba pequeña y registrar el resultado.',
+                 'Si falta la fuente, define primero un resultado observable y compara una muestra con ese criterio.'),
+                ('Pedir una revisión independiente.', 'Si las fuentes discrepan, compara los hallazgos de dos revisores.'),
+                ('Reconstruir la secuencia de cambios.', 'Si hay versiones distintas, identifica la última con fecha comprobable.'),
+                ('Repetir la medición en otro caso.', 'Si la muestra es dudosa, comprueba si el resultado se repite.')]
+        for i, (accion, criterio) in enumerate(opciones[:cantidad], 1):
+            lineas.append(f'Alternativa {i}. {accion}\nCuándo elegirla — {criterio}')
+    if informe:
+        lineas.append('No verifiqué el contenido del informe. ¿Puedes compartir el fragmento con la meta y el resultado observado?')
+    else:
+        dudas = plan.get('preguntas_pendientes', [])
+        if dudas and seguro(dudas[0]) and not _PORCENTAJE.search(dudas[0]):
+            lineas.append(dudas[0])
+    return lineas
+
+
+def consulta_decision(texto):
+    """Detecta solicitudes de consejo, sin interceptar comandos de escritura."""
+    return bool(re.match(
+        r'^(?:aura )?(?:que (?:alternativas|opciones|soluciones) (?:hay|tengo|tenemos|propones)|'
+        r'como (?:puedo|podemos|podria|podriamos) (?:resolver|mejorar|priorizar|organizar|refinar)|'
+        r'(?:dame|propone|proponme|sugiere|sugiereme|propon) (?:\d+ |dos |tres |cuatro |cinco )?'
+        r'(?:alternativas|opciones|soluciones))\b', texto))

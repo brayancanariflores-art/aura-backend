@@ -97,6 +97,65 @@ class ChatPrivado(unittest.TestCase):
                 self.assertIn(texto, r.json()['respuesta'])
                 self.assertFalse(self.servicio.entradas)
 
+    def test_autorrevision_por_chat(self):
+        objetivo = 'Proyecto Centinela'
+        for caso in ('omite', 'duplicadas', 'sin criterio', 'ajena', 'porcentaje', 'sin opciones',
+                     'conservar', 'pregunta natural', 'tres'):
+            with self.subTest(caso=caso):
+                revisiones = []
+
+                def modelo(sistema, datos):
+                    if 'observaciones_para_revision' not in datos:
+                        return {'debilidades': ['Faltan opciones']}
+                    revision = datos['observaciones_para_revision']
+                    ref = datos['tareas'][0]['id']
+                    paso = {'descripcion': 'Cotejar el informe', 'tipo': 'revisar_tarea_existente',
+                            'criterio_verificacion': 'Localizar la meta y su medición', 'evidencia_ids': [ref]}
+                    if caso == 'porcentaje':
+                        paso['descripcion'] = 'El informe confirma un avance del 90 %'
+                    opciones = [{'tarea_id': ref, 'accion': 'Organizar un taller', 'cuando_elegir': 'Si todas las áreas coinciden en horario'},
+                                {'tarea_id': ref, 'accion': 'Entrevistar por separado', 'cuando_elegir': 'Si los turnos son distintos'}]
+                    if revision:
+                        revisiones.append(revision)
+                    if caso == 'duplicadas':
+                        opciones[1]['accion'] = 'ORGANIZAR UN TALLER.'
+                    if caso == 'sin criterio':
+                        opciones[1]['cuando_elegir'] = ''
+                    if caso == 'ajena':
+                        opciones[1].update(tarea_id='otra', accion='Referencia ajena')
+                    if caso == 'tres':
+                        opciones.append(dict(tarea_id=ref, accion='Distribuir una encuesta', cuando_elegir='Si se necesita anonimato'))
+                    if (not revision and caso == 'omite') or (revision and caso == 'conservar'):
+                        opciones = []
+                    return {'pasos': [paso], 'opciones': opciones}
+
+                pedido = 'Plan revisado para ' + objetivo + ' con el informe'
+                if caso == 'sin opciones':
+                    pedido += ' sin alternativas'
+                if caso == 'pregunta natural':
+                    pedido = '¿Cómo podemos refinar las metas de ' + objetivo + ' según el informe?'
+                if caso == 'tres':
+                    pedido += ' y tres opciones'
+                tareas = self.aura.listar_tareas(None, None)
+                with patch.object(self.aura, 'consulta_ia_json', side_effect=modelo):
+                    r = self.chat.post('/chat', headers=self.headers, json={'texto': pedido})
+                texto = r.json()['respuesta']
+                self.assertEqual(len(revisiones), 1)
+                self.assertEqual(tareas, self.aura.listar_tareas(None, None))
+                self.assertNotIn('Referencia ajena', texto)
+                if caso == 'porcentaje':
+                    self.assertNotIn('90', texto)
+                    self.assertIn('fuente', texto)
+                    continue
+                self.assertIn('fragmento', texto)
+                self.assertEqual(texto.count('Cuándo elegirla'), {'tres': 3, 'sin opciones': 0}.get(caso, 2))
+                if caso in ('duplicadas', 'sin criterio', 'ajena'):
+                    self.assertIn('Faltan alternativas', texto)
+                elif caso != 'sin opciones':
+                    self.assertIn('Entrevistar por separado', texto)
+                if caso == 'omite':
+                    self.assertTrue(revisiones[0]['omisiones_chat'])
+
     def test_foto_con_trabajador_y_sdk(self):
         imagen = io.BytesIO()
         Image.new('RGB', (120, 100), 'navy').save(imagen, 'JPEG')
