@@ -4150,26 +4150,58 @@ class PeticionCicloCognitivo(BaseModel):
 
 
 def _auditar_plan_estructural(plan):
-    """Controles deterministas: no confundir una opinion del LLM con una prueba."""
-    pasos = plan.get('pasos', [])
+    """Auditoria determinista de estructura; no certifica hechos externos."""
     observaciones = []
+    def marcar(i, codigo):
+        observaciones.append({'indice': i, 'codigo': codigo})
+    pasos = plan.get('pasos') if isinstance(plan, dict) else None
+    if not isinstance(pasos, list):
+        marcar(-1, 'formato_plan_invalido')
+        pasos = []
+    if not pasos:
+        marcar(-1, 'plan_vacio')
+    dependencias = 0
+    sin_evidencia = 0
     for i, paso in enumerate(pasos):
-        if paso.get('indice') != i:
-            observaciones.append({'indice': i, 'codigo': 'indice_inconsistente'})
-        if not paso.get('evidencia_ids'):
-            observaciones.append({'indice': i, 'codigo': 'sin_evidencia_de_tarea'})
-        if not paso.get('criterio_verificacion'):
-            observaciones.append({'indice': i, 'codigo': 'sin_criterio_verificacion'})
-        if paso.get('tipo') == 'crear_tarea' and not paso.get('evidencia_ids'):
-            observaciones.append({'indice': i, 'codigo': 'creacion_sin_referencia'})
+        if not isinstance(paso, dict):
+            marcar(i, 'formato_paso_invalido')
+            sin_evidencia += 1
+            continue
+        if type(paso.get('indice')) is not int or paso['indice'] != i:
+            marcar(i, 'indice_inconsistente')
+        ids = paso.get('evidencia_ids')
+        evidencia_valida = isinstance(ids, list) and bool(ids) and all(
+            isinstance(x, str) and bool(x.strip()) for x in ids)
+        if not evidencia_valida:
+            sin_evidencia += 1
+            marcar(i, 'sin_evidencia_de_tarea')
+        criterio = paso.get('criterio_verificacion')
+        if not isinstance(criterio, str) or not criterio.strip():
+            marcar(i, 'sin_criterio_verificacion')
+        if paso.get('tipo') == 'crear_tarea' and not evidencia_valida:
+            marcar(i, 'creacion_sin_referencia')
         if paso.get('dependencias_no_resueltas'):
-            observaciones.append({'indice': i, 'codigo': 'dependencia_original_no_resuelta'})
-        for dep in paso.get('dependencias_indices', []):
+            marcar(i, 'dependencia_original_no_resuelta')
+        deps = paso.get('dependencias_indices', [])
+        if not isinstance(deps, list):
+            marcar(i, 'formato_dependencias_invalido')
+            continue
+        vistos = set()
+        for dep in deps:
             if type(dep) is not int or dep < 0 or dep >= i:
-                observaciones.append({'indice': i, 'codigo': 'dependencia_invalida'})
+                marcar(i, 'dependencia_invalida')
+            elif dep in vistos:
+                marcar(i, 'dependencia_duplicada')
+            elif not isinstance(pasos[dep], dict):
+                marcar(i, 'dependencia_paso_invalido')
+            else:
+                vistos.add(dep)
+                dependencias += 1
     return {'observaciones': observaciones, 'total_observaciones': len(observaciones),
-            'dependencias_explicitas': sum(len(p.get('dependencias_indices', [])) for p in pasos),
-            'pasos_sin_evidencia': sum(not p.get('evidencia_ids') for p in pasos)}
+            'dependencias_explicitas': dependencias,
+            'pasos_sin_evidencia': sin_evidencia,
+            'estructura_valida': not observaciones,
+            'hechos_externos_verificados': False}
 
 
 def _comparar_planes(antes, despues):
