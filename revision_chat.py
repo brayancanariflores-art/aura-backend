@@ -42,8 +42,43 @@ def porcentaje_sin_fuente(plan):
                for k in ('descripcion', 'criterio_verificacion'))
 
 
+# Solo se marca por vocabulario si no queda ningún término específico.
+_TERMINOS_GENERICOS = frozenset("""
+el la los las del de que se en con y un una todo todos bien correcto correcta
+correctos correctas correctamente satisfactorio satisfactoria completo completa
+completado completada completados cumplido cumplida realizado realizada funciona
+funcione funcionando cumpla cumplan cumple cumplen este esta sea es estan esten
+ha haya hay hayan tarea tareas resultado resultados objetivo objetivos meta metas
+avance progreso exito cumplimiento plan informe datos mejora mejoras calidad
+funcionamiento cambios evidencia proceso criterio criterios
+""".split())
+
+
+def pasos_sin_resultado(plan, normalizar):
+    """Señala casos claros de vaguedad. No certifica la verdad del resto."""
+    pendientes = []
+    for numero, paso in enumerate(plan['pasos'], 1):
+        criterio = normalizar(paso.get('criterio_verificacion') or '')
+        accion = normalizar(paso.get('descripcion') or '')
+        detalle = re.sub(
+            r'^(?:verificar|validar|revisar|confirmar|comprobar|asegurar|asegurarse|'
+            r'evaluar|medir|localizar|cotejar|documentar|registrar)(?: de)?(?: que)?\b *',
+            '', criterio)
+        palabras = set(detalle.split())
+        if (criterio == accion or not palabras or palabras <= _TERMINOS_GENERICOS or detalle in {
+                accion, 'ok', 'listo', 'pendiente', 'por definir', 'sin definir',
+                'se logre el objetivo', 'se complete la tarea', 'se completo la tarea'}):
+            pendientes.append(str(paso.get('indice', numero - 1) + 1))
+    return pendientes
+
+
 def omisiones(plan, cantidad, normalizar, seguro):
     faltas = []
+    pendientes = pasos_sin_resultado(plan, normalizar)
+    if pendientes:
+        faltas.append(f'Revisar criterio de verificación en {", ".join(pendientes)}. Sustituir el criterio vago o repetido por un resultado '
+                      'observable y la evidencia para comprobarlo. Si falta la meta, pedirla '
+                      'sin inventar valores ni afirmar que se cumplió.')
     if len(opciones_validas(plan, normalizar, seguro)) < cantidad:
         faltas.append(f'Incluir {cantidad} opciones distintas con tarea_id válido y cuándo elegir cada una.')
     if porcentaje_sin_fuente(plan):
@@ -53,6 +88,12 @@ def omisiones(plan, cantidad, normalizar, seguro):
 
 def cierre(plan, inicial, cantidad, informe, normalizar, seguro):
     lineas = []
+    pendientes = pasos_sin_resultado(plan, normalizar)
+    if pendientes:
+        referencia = ('el paso ' if len(pendientes) == 1 else 'los pasos ') + ', '.join(pendientes)
+        lineas.append(f'Falta precisar cómo comprobar {referencia}. '
+                      'Compara el resultado esperado con el observado '
+                      'y registra la diferencia junto con su fuente.')
     if cantidad:
         opciones = opciones_validas(plan, normalizar, seguro)
         if plan is not inicial and len(opciones) < cantidad:
@@ -75,6 +116,9 @@ def cierre(plan, inicial, cantidad, informe, normalizar, seguro):
             lineas.append(f'Alternativa {i}. {accion}\nCuándo elegirla — {criterio}')
     if informe:
         lineas.append('No verifiqué el contenido del informe. ¿Puedes compartir el fragmento con la meta y el resultado observado?')
+    elif pendientes:
+        lineas.append('¿Qué resultado concreto darías por válido en el paso '
+                      + pendientes[0] + '?')
     else:
         dudas = plan.get('preguntas_pendientes', [])
         if dudas and seguro(dudas[0]) and not _PORCENTAJE.search(dudas[0]):

@@ -4385,11 +4385,14 @@ def _plan_revisado_chat(pregunta):
     salida = [f"Plan propuesto para {proyecto}. No ejecuté ninguna tarea.",
               f"El registro muestra {evidencia['pendientes']} tareas pendientes y "
               f"{evidencia['completadas']} completadas. Las prioridades son propuestas."]
+    sin_resultado = revision_chat.pasos_sin_resultado(plan, normalizar_recuerdo)
     for paso in plan["pasos"]:
         deps = ", ".join(str(i + 1) for i in paso["dependencias_indices"])
         orden = f" (después de {deps})" if deps else ""
-        salida.append(f'{paso["indice"] + 1}. {paso["descripcion"]}{orden}\n'
-                      f'Cómo comprobarlo: {paso["criterio_verificacion"]}')
+        numero = paso["indice"] + 1
+        criterio = ('Falta definir un resultado observable.' if str(numero) in sin_resultado
+                    else paso["criterio_verificacion"])
+        salida.append(f'{numero}. {paso["descripcion"]}{orden}\nCómo comprobarlo: {criterio}')
     salida.extend(revision_chat.cierre(plan, ciclo["plan_inicial"], cantidad, informe,
                                        normalizar_recuerdo, es_informacion_segura))
     return "\n\n".join(salida)
