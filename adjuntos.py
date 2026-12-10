@@ -312,8 +312,10 @@ def procesar(tipo, datos, texto, cliente, modelo, modo="editar"):
     if tipo.startswith("image/"):
         try:
             with Image.open(io.BytesIO(datos)) as entrada:
-                if entrada.format not in {"JPEG", "PNG", "WEBP"} or entrada.width * entrada.height > 24_000_000:
-                    raise ValueError
+                if entrada.format not in {"JPEG", "PNG", "WEBP"}:
+                    raise HTTPException(422, "Formato de imagen incompatible. Usa JPEG, PNG o WebP.")
+                if entrada.width * entrada.height > 24_000_000:
+                    raise HTTPException(422, "La imagen supera el límite de 24 megapíxeles.")
                 imagen = ImageOps.exif_transpose(entrada).convert("RGBA")
                 medidas_originales = imagen.size
                 imagen.thumbnail((2048, 2048))
