@@ -22,6 +22,36 @@ class EdicionAdjuntos(unittest.TestCase):
         im.save(muestra, "JPEG")
         self.datos = muestra.getvalue()
 
+    def test_foto_de_pocos_bytes_y_muchos_pixeles(self):
+        muestra = io.BytesIO()
+        with Image.new("L", (5712, 4284)) as foto:
+            foto.save(muestra, "JPEG")
+        self.assertLess(len(muestra.getvalue()), 5 * 1024 * 1024)
+        for modo in ("editar", "consultar"):
+            with self.subTest(modo=modo), self.assertRaises(HTTPException) as fallo:
+                procesar("image/jpeg", muestra.getvalue(), "Prueba", None, "test", modo=modo)
+            self.assertEqual(fallo.exception.status_code, 422)
+            self.assertIn("24 megapíxeles", fallo.exception.detail)
+
+    def test_distingue_formato_incompatible_de_archivo_corrupto(self):
+        muestra = io.BytesIO()
+        with Image.new("L", (8, 8)) as foto:
+            foto.save(muestra, "GIF")
+        for archivo, mensaje in [(muestra.getvalue(), "Formato de imagen incompatible"),
+                                 (b"incompleto", "no se puede abrir")]:
+            with self.subTest(mensaje=mensaje), self.assertRaises(HTTPException) as fallo:
+                procesar("image/jpeg", archivo, "Prueba", None, "test")
+            self.assertEqual(fallo.exception.status_code, 422)
+            self.assertIn(mensaje, fallo.exception.detail)
+
+    def test_foto_redimensionada_aceptada_sin_proveedor(self):
+        muestra = io.BytesIO()
+        with Image.new("RGB", (2048, 1536)) as foto:
+            foto.save(muestra, "JPEG")
+        salida = procesar("image/jpeg", muestra.getvalue(), "Ponla en blanco y negro", None, "test")
+        with Image.open(io.BytesIO(salida.body)) as resultado:
+            self.assertEqual(resultado.size, (2048, 1536))
+
     @patch.dict("os.environ", {"AURA_MODELO_IMAGEN": ""})
     def test_editor_envia_la_foto_y_devuelve_un_jpeg_en_su_tamano(self):
         cliente = Mock()
