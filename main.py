@@ -3204,9 +3204,19 @@ def consulta_ia_json(sistema, entrada):
             messages=[{"role": "system", "content": sistema},
                       {"role": "user", "content": json.dumps(entrada, ensure_ascii=False)}],
         )
-        dato = json.loads(respuesta.choices[0].message.content or "{}")
-        if not isinstance(dato, dict):
-            raise ValueError("El resultado no es un objeto")
+        opciones = getattr(respuesta, "choices", None)
+        if not isinstance(opciones, list) or not opciones:
+            raise ValueError("Falta la respuesta del proveedor")
+        opcion = opciones[0]
+        mensaje = getattr(opcion, "message", None)
+        if getattr(opcion, "finish_reason", None) != "stop" or getattr(mensaje, "refusal", None):
+            raise ValueError("El proveedor no completó la respuesta solicitada")
+        contenido = getattr(mensaje, "content", None)
+        if not isinstance(contenido, str) or not contenido.strip():
+            raise ValueError("El proveedor devolvió contenido vacío")
+        dato = json.loads(contenido)
+        if not isinstance(dato, dict) or not dato:
+            raise ValueError("Se esperaba un objeto JSON con datos")
         return dato
     except (AuthenticationError, RateLimitError, APITimeoutError,
             APIConnectionError, APIStatusError):
