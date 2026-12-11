@@ -10,6 +10,7 @@ import threading
 import unittest
 import uuid
 
+import revision_chat
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -588,6 +589,75 @@ class Integracion(unittest.TestCase):
         self.assertTrue(valido['requiere_autorizacion'])
         self.assertFalse(valido['modificaciones_externas'])
         self.assertEqual(e['autonomia_ejecutar_ciclo'](self.oid)['estado'], 'no_corresponde_aun')
+
+    def simular_criterios(self, *criterios):
+        secuencia = iter(criterios)
+        def modelo(sistema, datos):
+            if 'observaciones_para_revision' not in datos:
+                return {}
+            self.inputs.append(datos)
+            return {'pasos': [dict(descripcion='Buscar paquete 42', evidencia_ids=['42'],
+                                   tipo='revisar_tarea_existente',
+                                   criterio_verificacion=next(secuencia))]}
+        self.env['consulta_ia_json'] = modelo
+
+    def test_ciclo_conserva_criterio_y_explica_el_rechazo(self):
+        e = self.env
+        original = 'Cero etiquetas duplicadas'
+        self.simular_criterios(original, 'Todo correcto')
+        ciclo = e['autonomia_ejecutar_ciclo'](self.oid)
+        mision = e['agente_detalle_mision'](ciclo['mision_id'])
+        self.assertEqual(mision['plan']['pasos'][0]['criterio_verificacion'], original)
+        self.assertIn('perdida_de_criterio_observable', ciclo['experiencias']['motivos_rechazo'])
+        self.assertTrue(ciclo['requiere_autorizacion'])
+        self.assertFalse(ciclo['modificaciones_externas'])
+        self.assertFalse(mision['seguimiento_pasos'][0]['ejecutado_por_agente'])
+        with e['agente_db']() as db:
+            detalle, = db.execute('SELECT detalle_json FROM ciclos_autonomos WHERE id=?',
+                                  (ciclo['ciclo_id'],)).fetchone()
+        self.assertEqual(json.loads(detalle), ciclo['experiencias'])
+
+    def test_mision_reintenta_sin_perder_criterio_ni_ejecutar(self):
+        e = self.env
+        final = 'Cada paquete tiene una etiqueta legible'
+        self.simular_criterios('Cero paquetes sin etiqueta', 'Verificar que todo esté bien', final)
+        salida = e['agente_crear_mision'](e['SolicitudMisionAgente'](
+            proyecto='ruta', objetivo='Localizar paquete 42', iteraciones=2))
+        primera, segunda = salida['criticas']
+        self.assertFalse(primera['revision_adoptada'])
+        self.assertIn('perdida_de_criterio_observable',
+                      self.inputs[2]['observaciones_para_revision']['rechazo_previo'])
+        self.assertTrue(segunda['revision_adoptada'])
+        self.assertEqual(salida['plan']['pasos'][0]['criterio_verificacion'], final)
+        self.assertFalse(salida['persistido'])
+        self.assertEqual(salida['acciones_externas_ejecutadas'], 0)
+
+    def test_revision_distingue_tarea_omitida_y_criterio_perdido_en_otra(self):
+        e = self.env
+        e['construir_contexto_cognitivo'] = lambda *_: ([{'id': '42'}, {'id': '43'}], {}, [], [])
+        def modelo(sistema, datos):
+            if 'observaciones_para_revision' not in datos:
+                return {}
+            paso = dict(descripcion='Revisar paquetes', evidencia_ids=['42', '43'],
+                        criterio_verificacion='Cada paquete tiene una etiqueta legible')
+            if datos['observaciones_para_revision']:
+                paso.update(evidencia_ids=['42'], criterio_verificacion='Todo correcto')
+            return {'pasos': [paso]}
+        e['consulta_ia_json'] = modelo
+        salida = e['agente_crear_mision'](e['SolicitudMisionAgente'](
+            proyecto='ruta', objetivo='Verificar el listado de paquetes'))
+        self.assertCountEqual(salida['criticas'][0]['motivos_rechazo'],
+                              ['perdida_de_referencias', 'perdida_de_criterio_observable'])
+        self.assertEqual(salida['plan']['pasos'][0]['evidencia_ids'], ['42', '43'])
+
+    def test_mision_no_sustituye_criterio_por_porcentaje_sin_fuente(self):
+        e = self.env
+        original = 'Cada etiqueta coincide con el listado'
+        self.simular_criterios(original, '95 % completado')
+        salida = e['agente_crear_mision'](e['SolicitudMisionAgente'](
+            proyecto='ruta', objetivo='Localizar paquete 42'))
+        self.assertEqual(salida['plan']['pasos'][0]['criterio_verificacion'], original)
+        self.assertFalse(salida['criticas'][0]['revision_adoptada'])
 
     def test_revision_fallida_conserva_ultima_mision_y_fecha(self):
         e = self.env
