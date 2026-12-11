@@ -4326,6 +4326,13 @@ def _revisar_ciclo_cognitivo(peticion, *, experiencias=None, opciones_chat=None)
         if (opciones_chat is not None and revision_chat.porcentaje_sin_fuente(candidato)
                 and not revision_chat.porcentaje_sin_fuente(actual)):
             rechazo_previo.append('porcentaje_sin_fuente')
+        if (opciones_chat is not None and auditoria_candidato['estructura_valida']
+                and _auditar_plan_estructural(actual)['estructura_valida']):
+            # Una referencia conservada puede haber perdido su criterio concreto.
+            cobertura_previa = revision_chat.cobertura_observable(actual, normalizar_recuerdo)
+            cobertura_nueva = revision_chat.cobertura_observable(candidato, normalizar_recuerdo)
+            if cobertura_previa - cobertura_nueva:
+                rechazo_previo.append('perdida_de_criterio_observable')
         if nuevos < previos:
             rechazo_previo.append('reduccion_de_pasos')
         if not referencias.issubset(propuestas):
