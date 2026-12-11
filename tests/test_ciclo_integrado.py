@@ -79,6 +79,51 @@ class Integracion(unittest.TestCase):
         ciclo(self.objetivo('otra'))
         self.assertNotIn('Paquete 42 adelante', self.inputs[-1]['experiencias_reportadas'])
 
+    def test_plan_vacio_no_consume_intervalo_y_permite_reintento(self):
+        e = self.env
+        e['consulta_ia_json'] = lambda *_: {'pasos': []}
+        r = e['autonomia_ejecutar_ciclo'](self.oid)
+        self.assertEqual(r['estado'], 'plan_invalido')
+        self.assertFalse(r['cambios'])
+        self.assertFalse(r['modificaciones_externas'])
+        self.assertNotIn('mision_id', r)
+        auditoria = r['experiencias']['plan_auditoria']
+        self.assertFalse(auditoria['estructura_valida'])
+        self.assertIn('plan_vacio', [x['codigo'] for x in auditoria['observaciones']])
+        self.assertIsNone(e['autonomia_objetivo'](self.oid)['ultimo_ciclo'])
+        with e['agente_db']() as db:
+            for tabla in ('misiones_agente', 'eventos_agente', 'ciclos_autonomos'):
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM ' + tabla).fetchone()[0], 0)
+        e['consulta_ia_json'] = self.modelo
+        valido = e['autonomia_ejecutar_ciclo'](self.oid)
+        self.assertEqual(valido['estado'], 'pendiente_revision_humana')
+        self.assertTrue(valido['requiere_autorizacion'])
+        self.assertFalse(valido['modificaciones_externas'])
+        self.assertEqual(e['autonomia_ejecutar_ciclo'](self.oid)['estado'], 'no_corresponde_aun')
+
+    def test_revision_fallida_conserva_ultima_mision_y_fecha(self):
+        e = self.env
+        valido = e['autonomia_ejecutar_ciclo'](self.oid)
+        fecha = e['autonomia_objetivo'](self.oid)['ultimo_ciclo']
+        for cambios, motivo in [({'evidencia_ids': ['otra']}, 'sin_evidencia_de_tarea'),
+                                ({'criterio_verificacion': ''}, 'sin_criterio_verificacion'),
+                                ({'dependencias_indices': [0]}, 'dependencia_original_no_resuelta')]:
+            with self.subTest(motivo=motivo):
+                paso = dict(descripcion='Buscar paquete 42', evidencia_ids=['42'],
+                            criterio_verificacion='Leer etiqueta')
+                paso.update(cambios)
+                e['consulta_ia_json'] = lambda *_: {'pasos': [paso]}
+                r = e['autonomia_ejecutar_ciclo'](self.oid, forzar=True)
+                self.assertEqual(r['estado'], 'plan_invalido')
+                avisos = r['experiencias']['plan_auditoria']['observaciones']
+                self.assertIn(motivo, [a['codigo'] for a in avisos])
+                self.assertEqual(e['autonomia_objetivo'](self.oid)['ultimo_ciclo'], fecha)
+                with e['agente_db']() as db:
+                    self.assertEqual(db.execute('SELECT id FROM misiones_agente').fetchall(),
+                                     [(valido['mision_id'],)])
+                    self.assertEqual(db.execute('SELECT id FROM ciclos_autonomos').fetchall(),
+                                     [(valido['ciclo_id'],)])
+
     def test_fallo_sin_escritura_parcial(self):
         def fallo(*a):
             raise RuntimeError('modelo no disponible')

@@ -4761,10 +4761,15 @@ def autonomia_ejecutar_ciclo(oid, max_pasos=5, forzar=False):
                                          objetivo=objetivo['objetivo'],
                                          max_pasos=max_pasos, iteraciones=1)
         salida = _generar_mision_agente(solicitud, experiencias=contexto)
-        cid = 'aura_ciclo_' + uuid.uuid4().hex
         detalle = {'lecciones_consultadas': len(seleccion['resultados_previos']),
                    'evaluaciones_humanas_consultadas': len(seleccion['evaluaciones_humanas']),
                    'plan_auditoria': salida['auditoria'], 'ejecucion_externa': False}
+        # Un plan inválido no crea una misión ni consume el intervalo del objetivo.
+        if not salida['auditoria']['estructura_valida']:
+            return {'estado': 'plan_invalido', 'objetivo_id': oid, 'experiencias': detalle,
+                    'cambios': False, 'modificaciones_externas': False, 'requiere_autorizacion': True,
+                    'nota': 'No se guardó la misión. Revisa las observaciones antes de reintentar.'}
+        cid = 'aura_ciclo_' + uuid.uuid4().hex
         with AGENT_LOCK, agente_db() as conn:
             mid = _guardar_mision_agente(conn, objetivo['objetivo'], salida)
             conn.execute('''INSERT INTO ciclos_autonomos
