@@ -28,6 +28,7 @@ class Integracion(unittest.TestCase):
             agente_registrar_resultado cargar_mision_agente _guardar_mision_agente
             SolicitudDecisionAgente agente_decidir agente_detalle_mision _problema_reporte _evaluacion_provisional
             agente_aprendizajes _leer_evaluacion
+            _acuse_resultado _buscar_reintento _evaluar_y_registrar
             agente_crear_mision _generar_mision_agente _revisar_ciclo_cognitivo _auditar_plan_estructural
             proyecto_validado normalizar_recuerdo
             _comparar_planes _generar_plan_avanzado normalizar_lista_texto
@@ -38,7 +39,7 @@ class Integracion(unittest.TestCase):
             n.decorator_list = []
         self.inputs = []
         self.auditorias = []
-        self.env = dict(globals(), AGENT_DB=str(Path(tmp.name)/'test.db'),
+        self.env = dict(globals(), _REPORTES_EN_CURSO=set(), AGENT_DB=str(Path(tmp.name)/'test.db'),
                         AGENT_LOCK=threading.RLock(), AUTONOMY_LOCK=threading.RLock(),
                         autorizar=lambda: None, proyectos_conocidos=lambda: ['ruta', 'otra'],
                         es_informacion_segura=bool,
@@ -63,6 +64,142 @@ class Integracion(unittest.TestCase):
         revision = datos['observaciones_para_revision']
         return {'pasos':[dict(descripcion='Buscar paquete 42', tipo='revisar_tarea_existente',
                               evidencia_ids=['42'], criterio_verificacion='Leer etiqueta' if revision else '')]}
+
+    def test_reintento_exacto_recupera_reporte_sin_evaluar_ni_duplicar(self):
+        e = self.env
+        mid = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        otra = e['autonomia_ejecutar_ciclo'](self.objetivo('otra'))['mision_id']
+        llamadas = []
+        def evaluar(*_):
+            llamadas.append(1)
+            return {'confianza': 'media'}
+        e['consulta_ia_json'] = evaluar
+        peticion = e['SolicitudResultadoAgente'](mision_id=mid, paso_indice=0,
+            resultado='Caja localizada', evidencia='Folio 123', confirmar=True)
+        enviar = e['agente_registrar_resultado']
+        primero = enviar(peticion)
+        segundo = enviar(peticion)
+        self.assertEqual(len(llamadas), 1)
+        self.assertFalse(primero['reutilizado'])
+        self.assertTrue(segundo['reutilizado'])
+        self.assertEqual(segundo['reporte_id'], primero['reporte_id'])
+        self.assertEqual(segundo['evaluacion_provisional'], {'confianza': 'media'})
+        self.assertFalse(segundo['verificacion_independiente'])
+        self.assertFalse(segundo['modificaciones_externas'])
+        self.assertEqual(len(e['autonomia_lecciones']('ruta')['resultados_previos']), 1)
+        with e['agente_db']() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM eventos_agente WHERE tipo='resultado_reportado'").fetchone()[0], 1)
+        peticion.confirmar = False
+        self.assertEqual(enviar(peticion)['estado'], 'vista_previa')
+        peticion.confirmar = True
+        peticion.mision_id = otra
+        self.assertNotEqual(enviar(peticion)['reporte_id'], primero['reporte_id'])
+        peticion.mision_id = mid
+        peticion.evidencia = 'Folio 124'
+        nuevo = enviar(peticion)
+        self.assertFalse(nuevo['reutilizado'])
+        paso = e['agente_detalle_mision'](mid)['seguimiento_pasos'][0]
+        self.assertEqual(paso['reportes'], 2)
+        self.assertEqual(paso['ultimo_reporte_id'], nuevo['reporte_id'])
+        self.assertEqual(len(llamadas), 3)
+
+    def test_reenvio_tardio_con_id_respeta_correccion_posterior(self):
+        e = self.env
+        mid = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        def enviar(clave, evidencia):
+            return e['agente_registrar_resultado'](e['SolicitudResultadoAgente'](
+                mision_id=mid, paso_indice=0, resultado='Caja ubicada',
+                evidencia=evidencia, confirmar=True, id_envio=clave))
+        clave = uuid.uuid4()
+        inicial = enviar(clave, 'Folio 123')
+        distinto = enviar(uuid.uuid4(), 'Folio 123')
+        self.assertNotEqual(inicial['reporte_id'], distinto['reporte_id'])
+        corregido = enviar(uuid.uuid4(), 'Folio 124')
+        e['consulta_ia_json'] = lambda *_: self.fail('No debe evaluar reintentos ni conflictos')
+        self.assertEqual(enviar(clave, 'Folio 123')['reporte_id'], inicial['reporte_id'])
+        with self.assertRaises(HTTPException) as error:
+            enviar(clave, 'Folio 125')
+        self.assertEqual(error.exception.status_code, 409)
+        paso = e['agente_detalle_mision'](mid)['seguimiento_pasos'][0]
+        self.assertEqual(paso['ultimo_reporte_id'], corregido['reporte_id'])
+        self.assertEqual(paso['reportes'], 3)
+        self.assertEqual(e['autonomia_lecciones']('ruta')['resultados_previos'][0]['evidencia_reportada'], 'Folio 124')
+
+    def test_envio_en_curso_no_duplica_y_libera_tras_error(self):
+        from concurrent.futures import ThreadPoolExecutor
+        e = self.env
+        mid = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        peticion = e['SolicitudResultadoAgente'](mision_id=mid, paso_indice=0,
+            resultado='Caja ubicada', evidencia='Folio 123', confirmar=True, id_envio=uuid.uuid4())
+        inicio, continuar = threading.Event(), threading.Event()
+        def interrumpir(*_):
+            if inicio.is_set():
+                self.fail('Se repitió la llamada al evaluador')
+            inicio.set()
+            continuar.wait(5)
+            raise HTTPException(502, 'Fallo simulado')
+        e['consulta_ia_json'] = interrumpir
+        enviar = e['agente_registrar_resultado']
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            tarea = pool.submit(enviar, peticion)
+            try:
+                self.assertTrue(inicio.wait(3))
+                with self.assertRaises(HTTPException) as en_curso:
+                    enviar(peticion)
+                self.assertEqual(en_curso.exception.status_code, 409)
+            finally:
+                continuar.set()
+            with self.assertRaises(HTTPException) as fallo:
+                tarea.result(timeout=5)
+            self.assertEqual(fallo.exception.status_code, 502)
+        self.assertEqual(e['agente_aprendizajes']()['resultados'], [])
+        e['consulta_ia_json'] = self.modelo
+        self.assertFalse(enviar(peticion)['reutilizado'])
+        self.assertTrue(enviar(peticion)['reutilizado'])
+        self.assertEqual(len(e['agente_aprendizajes']()['resultados']), 1)
+
+    def test_dos_trabajadores_con_la_misma_base_escriben_un_solo_reporte(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import FunctionType
+        e = self.env
+        mid = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        peticion = e['SolicitudResultadoAgente'](mision_id=mid, paso_indice=0,
+            resultado='Caja ubicada', evidencia='Folio 123', confirmar=True, id_envio=uuid.uuid4())
+        barrera = threading.Barrier(2, timeout=5)
+        def evaluar(*_):
+            barrera.wait()
+            return {'confianza': 'media'}
+        def trabajador():
+            # Bloqueos independientes, misma base SQLite temporal.
+            local = dict(e, AGENT_LOCK=threading.RLock(), _REPORTES_EN_CURSO=set(),
+                         consulta_ia_json=evaluar)
+            for nombre in ('agente_registrar_resultado', '_evaluar_y_registrar'):
+                f = e[nombre]
+                local[nombre] = FunctionType(f.__code__, local, nombre, f.__defaults__)
+            return local['agente_registrar_resultado'](peticion)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            trabajos = [pool.submit(trabajador) for _ in range(2)]
+            respuestas = [trabajo.result(timeout=10) for trabajo in trabajos]
+        self.assertEqual({r['reutilizado'] for r in respuestas}, {True, False})
+        self.assertEqual(len({r['reporte_id'] for r in respuestas}), 1)
+        self.assertEqual(len(e['agente_aprendizajes']()['resultados']), 1)
+
+    def test_error_al_guardar_acuse_revierte_reporte_y_evento(self):
+        e = self.env
+        mid = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        peticion = e['SolicitudResultadoAgente'](mision_id=mid, paso_indice=0,
+            resultado='Caja ubicada', evidencia='Folio 123', confirmar=True, id_envio=uuid.uuid4())
+        with e['agente_db']() as db:
+            db.execute("""CREATE TRIGGER fallo_acuse BEFORE INSERT ON eventos_agente
+                          WHEN NEW.tipo GLOB 'acuse_reporte_*'
+                          BEGIN SELECT RAISE(ABORT, 'Fallo simulado'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            e['agente_registrar_resultado'](peticion)
+        with e['agente_db']() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM resultados_agente').fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM eventos_agente WHERE tipo='resultado_reportado'").fetchone()[0], 0)
+            db.execute('DROP TRIGGER fallo_acuse')
+        self.assertFalse(e['agente_registrar_resultado'](peticion)['reutilizado'])
 
     def test_reporte_sin_sustento_no_consulta_modelo_ni_escribe(self):
         e = self.env
@@ -176,7 +313,9 @@ class Integracion(unittest.TestCase):
         self.assertEqual(ciclo(self.oid)['estado'], 'no_corresponde_aun')
         for i in range(5):
             e['agente_registrar_resultado'](e['SolicitudResultadoAgente'](
-                mision_id=mid, paso_indice=0, resultado='x'*500, evidencia='y'*500, confirmar=True))
+                mision_id=mid, paso_indice=0, resultado='x'*500, evidencia='y'*500,
+                id_envio=uuid.uuid4(), confirmar=True))
+        self.assertEqual(len(e['autonomia_lecciones']('ruta')['resultados_previos']), 5)
         e['autonomia_evaluar'](e['EvaluacionHumanaAutonoma'](
             mision_id=mid, puntuacion=85, observaciones='Paquete 42 adelante', confirmar=True))
         ciclo(self.oid, forzar=True)
