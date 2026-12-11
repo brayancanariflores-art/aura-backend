@@ -4939,7 +4939,8 @@ def autonomia_controlar(p: ControlObjetivoAutonomo, _auth=Depends(autorizar)):
     if not p.confirmar:
         return {'estado': 'vista_previa', 'actual': bool(objetivo['activo']),
                 'propuesto': p.activo, 'cambios': False}
-    with AUTONOMY_LOCK, agente_db() as conn:
+    # La pausa puede confirmarse mientras un trabajador espera al evaluador.
+    with agente_db() as conn:
         conn.execute('UPDATE objetivos_autonomos SET activo=? WHERE id=?',
                      (int(p.activo), p.objetivo_id))
     return {'estado': 'actualizado', 'activo': p.activo}
@@ -5018,13 +5019,26 @@ def autonomia_ejecutar_ciclo(oid, max_pasos=5, forzar=False):
                     'nota': 'No se guardó la misión. Revisa las observaciones antes de reintentar.'}
         cid = 'aura_ciclo_' + uuid.uuid4().hex
         with AGENT_LOCK, agente_db() as conn:
+            # SQLite arbitra entre procesos. El intervalo y la misión se confirman juntos.
+            reserva = conn.execute(
+                'UPDATE objetivos_autonomos SET ultimo_ciclo=? '
+                'WHERE id=? AND activo=1 AND ultimo_ciclo IS ?',
+                (ahora.isoformat(), oid, objetivo['ultimo_ciclo']))
+            if reserva.rowcount == 0:
+                vigente = conn.execute(
+                    'SELECT activo, ultimo_ciclo FROM objetivos_autonomos WHERE id=?', (oid,)
+                ).fetchone()
+                if vigente is None:
+                    raise HTTPException(status_code=404, detail='Objetivo no encontrado')
+                if not vigente[0]:
+                    raise HTTPException(status_code=409, detail='Objetivo desactivado')
+                return {'estado': 'no_corresponde_aun', 'cambios': False,
+                        'ultimo_ciclo': vigente[1]}
             mid = _guardar_mision_agente(conn, objetivo['objetivo'], salida)
             conn.execute('''INSERT INTO ciclos_autonomos
                 (id,objetivo_id,mision_id,estado,detalle_json) VALUES (?,?,?,?,?)''',
                 (cid, oid, mid, 'pendiente_revision_humana',
                  json.dumps(detalle, ensure_ascii=False)))
-            conn.execute('UPDATE objetivos_autonomos SET ultimo_ciclo=? WHERE id=?',
-                         (ahora.isoformat(), oid))
         return {'estado': 'pendiente_revision_humana', 'ciclo_id': cid,
                 'mision_id': mid, 'objetivo_id': oid, 'experiencias': detalle,
                 'modificaciones_externas': False, 'requiere_autorizacion': True}

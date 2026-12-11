@@ -25,6 +25,7 @@ class Integracion(unittest.TestCase):
             AfirmacionEstadoTarea verificar_estados_sqlite conectar_tareas inicializar_tareas
             _contrastar_tareas _afirmaciones_guardadas
             PeticionPlanAvanzado PeticionCicloCognitivo SolicitudMisionAgente
+            ControlObjetivoAutonomo autonomia_controlar
             ObjetivoAutonomo EvaluacionHumanaAutonoma SolicitudResultadoAgente
             agente_db inicializar_agente autonomia_inicializar autonomia_crear_objetivo
             autonomia_objetivo autonomia_ejecutar_ciclo _seleccionar_experiencias autonomia_lecciones autonomia_evaluar
@@ -681,6 +682,87 @@ class Integracion(unittest.TestCase):
                                      [(valido['mision_id'],)])
                     self.assertEqual(db.execute('SELECT id FROM ciclos_autonomos').fetchall(),
                                      [(valido['ciclo_id'],)])
+
+    def test_trabajadores_concurrentes_guardan_un_ciclo_por_version_del_objetivo(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import FunctionType
+
+        e = self.env
+        barrera = threading.Barrier(2, timeout=5)
+
+        def planificar(*args, **kwargs):
+            salida = e['_generar_mision_agente'](*args, **kwargs)
+            barrera.wait()
+            return salida
+
+        def trabajador(forzar):
+            # Dos trabajadores con bloqueos de proceso independientes y la misma SQLite.
+            local = dict(e, AUTONOMY_LOCK=threading.RLock(), AGENT_LOCK=threading.RLock(),
+                         _generar_mision_agente=planificar)
+            funcion = e['autonomia_ejecutar_ciclo']
+            ejecutar = FunctionType(funcion.__code__, local, funcion.__name__, funcion.__defaults__)
+            return ejecutar(self.oid, forzar=forzar)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for numero, forzar in enumerate((False, True), start=1):
+                with self.subTest(forzar=forzar):
+                    trabajos = [pool.submit(trabajador, forzar) for _ in range(2)]
+                    respuestas = [t.result(timeout=10) for t in trabajos]
+                    self.assertCountEqual([r['estado'] for r in respuestas],
+                                          ['pendiente_revision_humana', 'no_corresponde_aun'])
+                    with e['agente_db']() as db:
+                        for tabla in ('ciclos_autonomos', 'misiones_agente'):
+                            self.assertEqual(db.execute('SELECT COUNT(*) FROM '+tabla).fetchone()[0], numero)
+                    omitido = next(r for r in respuestas if r['estado'] == 'no_corresponde_aun')
+                    self.assertFalse(omitido['cambios'])
+                    self.assertEqual(omitido['ultimo_ciclo'], e['autonomia_objetivo'](self.oid)['ultimo_ciclo'])
+
+    def test_pausa_confirmada_durante_revision_impide_guardar_mision(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        e = self.env
+        generador = e['_generar_mision_agente']
+        revisando, continuar = threading.Event(), threading.Event()
+        def planificar(*args, **kwargs):
+            salida = generador(*args, **kwargs)
+            revisando.set()
+            if not continuar.wait(5):
+                raise RuntimeError('Faltó liberar el proveedor simulado')
+            return salida
+        e['_generar_mision_agente'] = planificar
+        control = e['ControlObjetivoAutonomo'](objetivo_id=self.oid, activo=False, confirmar=True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ciclo = pool.submit(e['autonomia_ejecutar_ciclo'], self.oid)
+            try:
+                self.assertTrue(revisando.wait(5))
+                pausa = pool.submit(e['autonomia_controlar'], control)
+                self.assertFalse(pausa.result(timeout=2)['activo'])
+            finally:
+                continuar.set()
+            with self.assertRaises(HTTPException) as error:
+                ciclo.result(timeout=5)
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertIsNone(e['autonomia_objetivo'](self.oid)['ultimo_ciclo'])
+        with e['agente_db']() as db:
+            for tabla in ('ciclos_autonomos', 'misiones_agente', 'eventos_agente'):
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM '+tabla).fetchone()[0], 0)
+        control.activo = True
+        e['autonomia_controlar'](control)
+        self.assertEqual(e['autonomia_ejecutar_ciclo'](self.oid)['estado'], 'pendiente_revision_humana')
+
+    def test_error_de_escritura_revierte_intervalo_mision_y_eventos(self):
+        e = self.env
+        with e['agente_db']() as db:
+            db.execute("""CREATE TRIGGER fallo_ciclo BEFORE INSERT ON ciclos_autonomos
+                          BEGIN SELECT RAISE(ABORT, 'Fallo simulado'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            e['autonomia_ejecutar_ciclo'](self.oid)
+        self.assertIsNone(e['autonomia_objetivo'](self.oid)['ultimo_ciclo'])
+        with e['agente_db']() as db:
+            for tabla in ('ciclos_autonomos', 'misiones_agente', 'eventos_agente'):
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM '+tabla).fetchone()[0], 0)
+            db.execute('DROP TRIGGER fallo_ciclo')
+        self.assertEqual(e['autonomia_ejecutar_ciclo'](self.oid)['estado'], 'pendiente_revision_humana')
 
     def test_fallo_sin_escritura_parcial(self):
         def fallo(*a):
