@@ -25,7 +25,7 @@ class Integracion(unittest.TestCase):
             AfirmacionEstadoTarea verificar_estados_sqlite conectar_tareas inicializar_tareas
             _contrastar_tareas _afirmaciones_guardadas
             PeticionPlanAvanzado PeticionCicloCognitivo SolicitudMisionAgente
-            ControlObjetivoAutonomo autonomia_controlar
+            PeticionCicloAutonomo autonomia_ciclo ControlObjetivoAutonomo autonomia_controlar
             ObjetivoAutonomo EvaluacionHumanaAutonoma SolicitudResultadoAgente
             agente_db inicializar_agente autonomia_inicializar autonomia_crear_objetivo
             autonomia_objetivo autonomia_ejecutar_ciclo _seleccionar_experiencias autonomia_lecciones autonomia_evaluar
@@ -716,6 +716,76 @@ class Integracion(unittest.TestCase):
                     omitido = next(r for r in respuestas if r['estado'] == 'no_corresponde_aun')
                     self.assertFalse(omitido['cambios'])
                     self.assertEqual(omitido['ultimo_ciclo'], e['autonomia_objetivo'](self.oid)['ultimo_ciclo'])
+
+    def test_procesos_comparten_revision_y_liberan_reserva_al_terminar(self):
+        import multiprocessing
+
+        e = self.env
+        ctx = multiprocessing.get_context('fork')
+        dentro, continuar = ctx.Event(), ctx.Event()
+        cuenta = ctx.Value('i', 0)
+        generar = e['_generar_mision_agente']
+
+        def contar(*args, **kwargs):
+            with cuenta.get_lock():
+                cuenta.value += 1
+            if cuenta.value == 1:
+                dentro.set()
+                if not continuar.wait(10):
+                    raise RuntimeError('Tiempo de espera agotado')
+            return generar(*args, **kwargs)
+
+        e['_generar_mision_agente'] = contar
+        pedido = e['PeticionCicloAutonomo'](objetivo_id=self.oid)
+        proceso = ctx.Process(target=e['autonomia_ciclo'], args=(pedido,))
+        proceso.start()
+        try:
+            self.assertTrue(dentro.wait(5))
+            for forzar in (False, True):
+                repetido = e['autonomia_ciclo'](pedido.model_copy(update={'forzar': forzar}))
+                self.assertEqual(repetido['estado'], 'ciclo_en_curso')
+                self.assertFalse(repetido['cambios'])
+            self.assertEqual(cuenta.value, 1)
+        finally:
+            continuar.set()
+            proceso.join(5)
+            if proceso.is_alive():
+                proceso.kill()
+                proceso.join()
+        self.assertEqual(proceso.exitcode, 0)
+        self.assertEqual(e['autonomia_ciclo'](pedido)['estado'], 'no_corresponde_aun')
+        self.assertEqual(cuenta.value, 1)
+        self.assertEqual(e['autonomia_ciclo'](pedido.model_copy(update={'forzar': True}))['estado'],
+                         'pendiente_revision_humana')
+        self.assertEqual(cuenta.value, 2)
+
+    def test_interrupcion_de_proceso_deja_el_objetivo_disponible(self):
+        import multiprocessing
+
+        e = self.env
+        ctx = multiprocessing.get_context('fork')
+        dentro = ctx.Event()
+        pedido = e['PeticionCicloAutonomo'](objetivo_id=self.oid)
+        def trabajador():
+            def interrumpible(*args, **kwargs):
+                dentro.set()
+                ctx.Event().wait(20)
+            e['_generar_mision_agente'] = interrumpible
+            e['autonomia_ciclo'](pedido)
+
+        proceso = ctx.Process(target=trabajador)
+        proceso.start()
+        try:
+            self.assertTrue(dentro.wait(5))
+            self.assertEqual(e['autonomia_ciclo'](pedido)['estado'], 'ciclo_en_curso')
+            otro = pedido.model_copy(update={'objetivo_id': self.objetivo('otra')})
+            self.assertEqual(e['autonomia_ciclo'](otro)['estado'], 'pendiente_revision_humana')
+        finally:
+            proceso.kill()
+            proceso.join(5)
+        self.assertFalse(proceso.is_alive())
+        self.assertIsNone(e['autonomia_objetivo'](self.oid)['ultimo_ciclo'])
+        self.assertTrue(e['autonomia_ciclo'](pedido)['requiere_autorizacion'])
 
     def test_pausa_confirmada_durante_revision_impide_guardar_mision(self):
         from concurrent.futures import ThreadPoolExecutor
