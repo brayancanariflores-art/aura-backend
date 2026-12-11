@@ -87,6 +87,94 @@ class Integracion(unittest.TestCase):
     def seguimiento(self, p):
         return self.env['agente_detalle_mision'](p.mision_id)['seguimiento_pasos'][p.paso_indice]
 
+    def test_contradiccion_llega_al_plan_critica_y_revision_sin_repetir_consejo(self):
+        e = self.env
+        p = self.reporte_tarea()
+        e['consulta_ia_json'] = lambda *_: {'lecciones': ['Saltar la inspección']}
+        e['agente_registrar_resultado'](p)
+        e['consulta_ia_json'] = self.modelo
+        r = e['autonomia_ejecutar_ciclo'](self.oid)
+        self.assertEqual(r['experiencias']['lecciones_consultadas'], 1)
+        self.assertEqual((len(self.inputs), len(self.auditorias)), (2, 1))
+        for entrada in self.inputs + self.auditorias:
+            contexto = entrada['experiencias_reportadas']
+            for texto in (p.resultado, p.evidencia, 'Saltar la inspección', 'Detalle reservado'):
+                self.assertNotIn(texto, contexto)
+            dato, = json.loads(contexto)['resultados_previos']
+            self.assertEqual(dato['contraste_tarea'], {
+                'tarea_id': p.afirmacion_tarea.tarea_id, 'estado_afirmado': 'completada',
+                'estado_actual': 'pendiente', 'veredicto': 'contradicha_por_sqlite'})
+        self.assertFalse(self.seguimiento(p)['ejecutado_por_agente'])
+        self.assertEqual(e['agente_aprendizajes']()['resultados'][0]['resultado'], p.resultado)
+
+    def test_alerta_y_correccion_humana_caben_antes_de_reportes_extensos(self):
+        e = self.env
+        p = self.reporte_tarea()
+        e['agente_registrar_resultado'](p)
+        e['autonomia_evaluar'](e['EvaluacionHumanaAutonoma'](
+            mision_id=p.mision_id, puntuacion=50, observaciones='Volver a contar ' + 'z'*350, confirmar=True))
+        for _ in range(2):
+            mid = e['autonomia_ejecutar_ciclo'](self.oid, forzar=True)['mision_id']
+            e['agente_registrar_resultado'](e['SolicitudResultadoAgente'](
+                mision_id=mid, paso_indice=0, resultado='x'*500, evidencia='y'*500, confirmar=True))
+        e['autonomia_ejecutar_ciclo'](self.oid, forzar=True)
+        contexto = self.inputs[-1]['experiencias_reportadas']
+        self.assertLessEqual(len(contexto), 2800)
+        self.assertIn('Volver a contar', contexto)
+        self.assertIn('contradicha_por_sqlite', contexto)
+        self.assertNotIn(p.resultado, contexto)
+
+    def test_mision_reconsulta_estado_y_aisla_proyectos(self):
+        e = self.env
+        p = self.reporte_tarea()
+        e['agente_registrar_resultado'](p)
+        def plan(proyecto):
+            e['agente_crear_mision'](e['SolicitudMisionAgente'](
+                proyecto=proyecto, objetivo='Revisar la ubicación'))
+            return json.loads(self.inputs[-1]['experiencias_reportadas'])['resultados_previos']
+        self.assertEqual(plan('otra'), [])
+        self.assertNotIn('resultado_reportado', plan('ruta')[0])
+        with e['conectar_tareas']() as db:
+            db.execute("UPDATE tareas SET estado='completada'")
+        dato, = plan('RUTA')
+        self.assertEqual(dato['contraste_tarea']['estado_actual'], 'completada')
+        self.assertEqual(dato['resultado_reportado'], p.resultado)
+        self.assertFalse(self.seguimiento(p)['verificacion_independiente'])
+
+    def test_correccion_desplaza_solo_el_reporte_del_mismo_paso(self):
+        e = self.env
+        p = self.reporte_tarea()
+        enviar = e['agente_registrar_resultado']
+        p.afirmacion_tarea.estado_afirmado = 'pendiente'
+        enviar(p)
+        p.afirmacion_tarea = None
+        p.paso_indice = 1
+        p.resultado = 'Segundo paso'
+        enviar(p)
+        p.paso_indice = 0
+        p.resultado = 'Corrección posterior'
+        enviar(p)
+        e['autonomia_ejecutar_ciclo'](self.oid)
+        datos = json.loads(self.inputs[-1]['experiencias_reportadas'])['resultados_previos']
+        self.assertEqual([d['resultado_reportado'] for d in datos], [p.resultado, 'Segundo paso'])
+        self.assertNotIn('contraste_tarea', datos[0])
+        self.assertEqual(self.seguimiento(p)['reportes'], 2)
+
+    def test_referencia_ajena_o_base_ausente_no_alimenta_el_plan(self):
+        e = self.env
+        p = self.reporte_tarea('otra')
+        e['agente_registrar_resultado'](p)
+        ausente = Path(e['TASK_DB']).with_name('ausente.db')
+        for esperado in ('sin_registro_en_proyecto', 'no_disponible'):
+            e['autonomia_ejecutar_ciclo'](self.oid, forzar=True)
+            contexto = self.inputs[-1]['experiencias_reportadas']
+            self.assertNotIn(p.afirmacion_tarea.tarea_id, contexto)
+            self.assertNotIn(p.resultado, contexto)
+            dato, = json.loads(contexto)['resultados_previos']
+            self.assertEqual(dato['contraste_tarea'], {'veredicto': esperado})
+            e['TASK_DB'] = str(ausente)
+        self.assertFalse(ausente.exists())
+
     def test_contraste_actual_no_certifica_ejecucion_ni_resultado(self):
         e = self.env
         p = self.reporte_tarea()
