@@ -37,6 +37,8 @@ class Servicio(BaseHTTPRequestHandler):
             respuesta = {'model': 'prueba', 'object': 'chat.completion', 'id': 'test', 'created': 1,
                          'choices': [{'index': 0, 'finish_reason': 'stop', 'message': {
                              'role': 'assistant', 'content': json.dumps(plan)}}]}
+            if 'auditoria_estructural' in consulta and hasattr(self.server, 'opciones_auditor'):
+                respuesta['choices'] = self.server.opciones_auditor
         else:
             self.send_error(404)
             return
@@ -71,6 +73,60 @@ class ChatPrivado(unittest.TestCase):
         cls.headers = {'Authorization': 'Bearer solo-pruebas'}
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
+
+    def test_auditor_incompleto_permite_reintentar_el_mismo_ciclo(self):
+        with TemporaryDirectory() as carpeta, patch.object(
+                self.aura, 'AGENT_DB', str(Path(carpeta) / 'agente.db')):
+            self.aura.inicializar_agente()
+            self.aura.autonomia_inicializar()
+            objetivo = self.chat.post('/autonomia/objetivos', headers=self.headers, json={
+                'proyecto': 'Proyecto Centinela', 'objetivo': 'Verificar las etiquetas',
+                'confirmar': True}).json()['objetivo_id']
+            def ciclo():
+                return self.chat.post('/autonomia/ciclo', headers=self.headers,
+                                      json={'objetivo_id': objetivo})
+            def opcion(contenido, fin='stop', **campos):
+                return [{'index': 0, 'finish_reason': fin, 'message': {
+                    'role': 'assistant', 'content': contenido, **campos}}]
+            for nombre, opciones in (
+                    ('sin opciones', []),
+                    ('mensaje ausente', [{'index': 0, 'finish_reason': 'stop'}]),
+                    ('sin contenido', opcion(None)),
+                    ('objeto vacío', opcion('{}')),
+                    ('truncada', opcion('{"debilidades":[]}', 'length')),
+                    ('rechazo', opcion('{"debilidades":[]}', refusal='detalle ficticio'))):
+                with self.subTest(nombre=nombre), patch.object(
+                        self.servicio, 'opciones_auditor', opciones, create=True):
+                    self.servicio.entradas.clear()
+                    respuesta = ciclo()
+                    self.assertEqual(respuesta.status_code, 502)
+                    self.assertNotIn('detalle ficticio', respuesta.text)
+                    self.assertEqual(len(self.servicio.entradas), 2)
+                    self.assertIsNone(self.aura.autonomia_objetivo(objetivo)['ultimo_ciclo'])
+                    with self.aura.agente_db() as db:
+                        for tabla in ('misiones_agente', 'ciclos_autonomos'):
+                            self.assertEqual(db.execute('SELECT COUNT(*) FROM '+tabla).fetchone()[0], 0)
+            recuperado = ciclo().json()
+            self.assertEqual(recuperado['estado'], 'pendiente_revision_humana')
+            self.assertTrue(recuperado['requiere_autorizacion'])
+            self.assertFalse(recuperado['modificaciones_externas'])
+            self.assertEqual(ciclo().json()['estado'], 'no_corresponde_aun')
+
+    def test_chat_recupera_revision_despues_de_respuesta_vacia(self):
+        pedido = {'texto': 'Plan revisado para Proyecto Centinela', 'progresivo': True}
+        tareas = self.aura.listar_tareas(None, None)
+        self.servicio.entradas.clear()
+        with patch.object(self.servicio, 'opciones_auditor', [], create=True):
+            interrumpido = self.chat.post('/chat', headers=self.headers, json=pedido)
+        self.assertEqual(interrumpido.status_code, 200)
+        self.assertIn('No pude completar la revisión', interrumpido.json()['respuesta'])
+        self.assertEqual(len(self.servicio.entradas), 2)
+        self.servicio.entradas.clear()
+        recuperado = self.chat.post('/chat', headers=self.headers, json=pedido)
+        self.assertEqual(recuperado.status_code, 200)
+        self.assertIn('Cotejar la etiqueta', recuperado.json()['respuesta'])
+        self.assertEqual(len(self.servicio.entradas), 3)
+        self.assertEqual(tareas, self.aura.listar_tareas(None, None))
 
     def test_plan_por_chat_aislado(self):
         pedido = {'texto': 'AURA, prepara un plan revisado para Proyecto Centinela', 'progresivo': True}
