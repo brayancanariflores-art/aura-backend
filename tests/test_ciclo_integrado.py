@@ -26,6 +26,8 @@ class Integracion(unittest.TestCase):
             agente_db inicializar_agente autonomia_inicializar autonomia_crear_objetivo
             autonomia_objetivo autonomia_ejecutar_ciclo _seleccionar_experiencias autonomia_lecciones autonomia_evaluar
             agente_registrar_resultado cargar_mision_agente _guardar_mision_agente
+            SolicitudDecisionAgente agente_decidir agente_detalle_mision _problema_reporte _evaluacion_provisional
+            agente_aprendizajes _leer_evaluacion
             agente_crear_mision _generar_mision_agente _revisar_ciclo_cognitivo _auditar_plan_estructural
             proyecto_validado normalizar_recuerdo
             _comparar_planes _generar_plan_avanzado normalizar_lista_texto
@@ -61,6 +63,107 @@ class Integracion(unittest.TestCase):
         revision = datos['observaciones_para_revision']
         return {'pasos':[dict(descripcion='Buscar paquete 42', tipo='revisar_tarea_existente',
                               evidencia_ids=['42'], criterio_verificacion='Leer etiqueta' if revision else '')]}
+
+    def test_reporte_sin_sustento_no_consulta_modelo_ni_escribe(self):
+        e = self.env
+        mid = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        e['consulta_ia_json'] = lambda *args: self.fail('No debe llamar al evaluador')
+        for resultado, evidencia in [('     ', 'Registro de prueba'), ('Listo', '     '),
+                                     ('Listo', '  x  '), ('Listo', '.....'),
+                                     ('Caja ubicada', '  CAJA   ubicada  ')]:
+            with self.subTest(resultado=resultado, evidencia=evidencia):
+                peticion = e['SolicitudResultadoAgente'](mision_id=mid, paso_indice=0,
+                    resultado=resultado, evidencia=evidencia, confirmar=True)
+                with self.assertRaises(HTTPException) as fallo:
+                    e['agente_registrar_resultado'](peticion)
+                self.assertEqual(fallo.exception.status_code, 422)
+        with e['agente_db']() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM resultados_agente').fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM eventos_agente WHERE tipo='resultado_reportado'").fetchone()[0], 0)
+
+    def test_seguimiento_aislado_no_confunde_decision_reporte_y_verificacion(self):
+        e = self.env
+        mid = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        otra = e['autonomia_ejecutar_ciclo'](self.objetivo('otra'))['mision_id']
+        def paso(mision):
+            return e['agente_detalle_mision'](mision)['seguimiento_pasos'][0]
+        inicial = paso(otra)
+        self.assertEqual(inicial['decision_humana'], 'pendiente')
+        self.assertEqual(inicial['reportes'], 0)
+        e['agente_decidir'](e['SolicitudDecisionAgente'](
+            mision_id=mid, paso_indice=0, aprobar=True, confirmar=True))
+        self.assertEqual(paso(mid)['decision_humana'], 'aprobado')
+        self.assertFalse(paso(mid)['ejecutado_por_agente'])
+        peticion = e['SolicitudResultadoAgente'](mision_id=mid, paso_indice=0,
+            resultado='Caja ubicada', evidencia='Etiqueta del registro 123')
+        self.assertFalse(e['agente_registrar_resultado'](peticion)['cambios'])
+        self.assertEqual(paso(mid)['reportes'], 0)
+        peticion.confirmar = True
+        e['consulta_ia_json'] = lambda *_: {'verificado': True, 'ejecutado': True}
+        respuesta = e['agente_registrar_resultado'](peticion)
+        self.assertFalse(respuesta['verificacion_independiente'])
+        self.assertEqual(respuesta['evaluacion_provisional'], {})
+        final = paso(mid)
+        self.assertEqual(final['reportes'], 1)
+        self.assertEqual(final['estado_reporte'], 'pendiente_verificacion')
+        self.assertFalse(final['ejecutado_por_agente'])
+        self.assertFalse(final['verificacion_independiente'])
+        self.assertEqual(inicial, paso(otra))
+        self.assertNotIn('Etiqueta del registro', json.dumps(final))
+        self.assertEqual(e['autonomia_lecciones']('ruta')['resultados_previos'][0]['evaluacion_provisional'], {})
+
+    def test_recuperacion_de_evaluador_y_seguimiento_por_paso(self):
+        e = self.env
+        def modelo(sistema, datos):
+            respuesta = self.modelo(sistema, datos)
+            if 'pasos' in respuesta:
+                respuesta['pasos'].append(dict(respuesta['pasos'][0], descripcion='Leer registro'))
+            return respuesta
+        e['consulta_ia_json'] = modelo
+        mid = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        e['agente_decidir'](e['SolicitudDecisionAgente'](
+            mision_id=mid, paso_indice=0, aprobar=False, confirmar=True))
+        peticion = e['SolicitudResultadoAgente'](mision_id=mid, paso_indice=1,
+            resultado='Cotejado el registro', evidencia='Folio 112', confirmar=True)
+        def fallo(*_):
+            raise HTTPException(502, 'Fallo simulado')
+        e['consulta_ia_json'] = fallo
+        with self.assertRaises(HTTPException):
+            e['agente_registrar_resultado'](peticion)
+        self.assertEqual([p['reportes'] for p in e['agente_detalle_mision'](mid)['seguimiento_pasos']], [0, 0])
+        e['consulta_ia_json'] = lambda *_: {'confianza': 'media', 'lecciones': ['Comparar folios']}
+        r = e['agente_registrar_resultado'](peticion)
+        self.assertEqual(r['evaluacion_provisional']['confianza'], 'media')
+        a, b = e['agente_detalle_mision'](mid)['seguimiento_pasos']
+        self.assertEqual((a['decision_humana'], a['reportes']), ('rechazado', 0))
+        self.assertEqual((b['decision_humana'], b['reportes']), ('pendiente', 1))
+        self.assertFalse(b['verificacion_independiente'])
+
+    def test_reporte_antiguo_incompleto_sigue_visible_sin_ser_prueba(self):
+        e = self.env
+        mid = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        with e['agente_db']() as db:
+            db.execute('INSERT INTO resultados_agente (mision_id,paso_indice,resultado,evidencia,evaluacion_json) VALUES (?,?,?,?,?)',
+                       (mid, 0, 'Caja ubicada', '     ', '{}'))
+        paso = e['agente_detalle_mision'](mid)['seguimiento_pasos'][0]
+        self.assertEqual(paso['reportes'], 1)
+        self.assertEqual(paso['estado_reporte'], 'evidencia_insuficiente')
+        self.assertFalse(paso['verificacion_independiente'])
+        self.assertEqual(e['autonomia_lecciones']('ruta')['resultados_previos'], [])
+
+    def test_evaluacion_antigua_invalida_no_bloquea_otras_pruebas(self):
+        e = self.env
+        mid = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        with e['agente_db']() as db:
+            for valor in ('{"confianza":"alta","verificado":true}', '{'):
+                db.execute('INSERT INTO resultados_agente (mision_id,paso_indice,resultado,evidencia,evaluacion_json) VALUES (?,?,?,?,?)',
+                           (mid, 0, 'Registro revisado', 'Folio 123', valor))
+        historial = e['agente_aprendizajes']()['resultados']
+        self.assertFalse(historial[0]['verificacion_independiente'])
+        self.assertEqual([r['evaluacion'] for r in historial], [{}, {'confianza': 'alta'}])
+        previos = e['autonomia_lecciones']('ruta')['resultados_previos']
+        self.assertEqual([r['evaluacion_provisional'] for r in previos], [{}, {'confianza': 'alta'}])
+        self.assertEqual(e['agente_detalle_mision'](mid)['seguimiento_pasos'][0]['reportes'], 2)
 
     def test_memoria_y_revision(self):
         e = self.env
