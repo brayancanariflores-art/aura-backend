@@ -5046,7 +5046,20 @@ def autonomia_ejecutar_ciclo(oid, max_pasos=5, forzar=False):
 
 @app.post('/autonomia/ciclo', tags=['AURA - Autonomia supervisada'])
 def autonomia_ciclo(p: PeticionCicloAutonomo, _auth=Depends(autorizar)):
-    return autonomia_ejecutar_ciclo(p.objetivo_id, p.max_pasos, p.forzar)
+    import fcntl
+
+    objetivo = autonomia_objetivo(p.objetivo_id)
+    if not objetivo['activo']:
+        raise HTTPException(status_code=409, detail='Objetivo desactivado')
+    clave = uuid.uuid5(uuid.NAMESPACE_OID, objetivo['id']).hex
+    # Un archivo estable por objetivo junto a SQLite. Al cerrar el descriptor,
+    # incluso si el proceso termina, el sistema libera el bloqueo.
+    with Path(f'{AGENT_DB}.{clave}.lock').open('a') as archivo:
+        try:
+            fcntl.flock(archivo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {'estado': 'ciclo_en_curso', 'objetivo_id': p.objetivo_id, 'cambios': False}
+        return autonomia_ejecutar_ciclo(p.objetivo_id, p.max_pasos, p.forzar)
 
 
 @app.get('/autonomia/ciclos', tags=['AURA - Autonomia supervisada'])
