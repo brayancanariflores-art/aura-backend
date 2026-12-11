@@ -3,6 +3,7 @@ import ast
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import threading
@@ -25,7 +26,8 @@ class Integracion(unittest.TestCase):
             agente_db inicializar_agente autonomia_inicializar autonomia_crear_objetivo
             autonomia_objetivo autonomia_ejecutar_ciclo _seleccionar_experiencias autonomia_lecciones autonomia_evaluar
             agente_registrar_resultado cargar_mision_agente _guardar_mision_agente
-            _generar_mision_agente _revisar_ciclo_cognitivo _auditar_plan_estructural
+            agente_crear_mision _generar_mision_agente _revisar_ciclo_cognitivo _auditar_plan_estructural
+            proyecto_validado normalizar_recuerdo
             _comparar_planes _generar_plan_avanzado normalizar_lista_texto
         """.split())
         tree.body = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))
@@ -33,9 +35,11 @@ class Integracion(unittest.TestCase):
         for n in tree.body:
             n.decorator_list = []
         self.inputs = []
+        self.auditorias = []
         self.env = dict(globals(), AGENT_DB=str(Path(tmp.name)/'test.db'),
                         AGENT_LOCK=threading.RLock(), AUTONOMY_LOCK=threading.RLock(),
-                        autorizar=lambda: None, proyecto_validado=str, es_informacion_segura=bool,
+                        autorizar=lambda: None, proyectos_conocidos=lambda: ['ruta', 'otra'],
+                        es_informacion_segura=bool,
                         construir_contexto_cognitivo=lambda *a: ([{'id':'42'}], {}, [], []),
                         consulta_ia_json=self.modelo)
         exec(compile(tree, str(path), 'exec'), self.env)
@@ -50,6 +54,8 @@ class Integracion(unittest.TestCase):
 
     def modelo(self, sistema, datos):
         if 'observaciones_para_revision' not in datos:
+            if 'auditoria_estructural' in datos:
+                self.auditorias.append(datos)
             return {}
         self.inputs.append(datos)
         revision = datos['observaciones_para_revision']
@@ -78,6 +84,59 @@ class Integracion(unittest.TestCase):
             self.assertTrue(json.loads(memoria)['resultados_previos'])
         ciclo(self.objetivo('otra'))
         self.assertNotIn('Paquete 42 adelante', self.inputs[-1]['experiencias_reportadas'])
+
+    def registrar_correccion(self):
+        e = self.env
+        mision = e['autonomia_ejecutar_ciclo'](self.oid)['mision_id']
+        e['autonomia_evaluar'](e['EvaluacionHumanaAutonoma'](
+            mision_id=mision, puntuacion=70, observaciones='Paquete 42 atrás', confirmar=True))
+        e['autonomia_evaluar'](e['EvaluacionHumanaAutonoma'](
+            mision_id=mision, puntuacion=90, observaciones='Corrección: paquete 42 adelante', confirmar=True))
+        self.inputs.clear()
+        self.auditorias.clear()
+
+    def test_mision_directa_consulta_correcciones_en_plan_critica_y_revision(self):
+        self.registrar_correccion()
+        e = self.env
+        objetivo = 'Verificar ubicación del paquete 42'
+        for proyecto in ('RUTA', 'otra'):
+            with self.subTest(proyecto=proyecto):
+                self.inputs.clear()
+                self.auditorias.clear()
+                salida = e['agente_crear_mision'](e['SolicitudMisionAgente'](
+                    proyecto=proyecto, objetivo=objetivo))
+                self.assertFalse(salida['persistido'])
+                self.assertEqual(salida['acciones_externas_ejecutadas'], 0)
+                self.assertTrue(salida['requiere_aprobacion'])
+                self.assertEqual((len(self.inputs), len(self.auditorias)), (2, 1))
+                for entrada in self.inputs + self.auditorias:
+                    self.assertEqual(entrada['objetivo'], objetivo)
+                    memoria = entrada.get('experiencias_reportadas')
+                    self.assertIsInstance(memoria, str)
+                    notas = json.loads(memoria)['evaluaciones_humanas']
+                    if proyecto == 'RUTA':
+                        self.assertEqual(notas[0]['observaciones']['texto'], 'Corrección: paquete 42 adelante')
+                    else:
+                        self.assertEqual(notas, [])
+        with e['agente_db']() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM misiones_agente').fetchone()[0], 1)
+
+    def test_ciclo_recupera_notas_con_nombre_normalizado(self):
+        self.registrar_correccion()
+        r = self.env['autonomia_ejecutar_ciclo'](self.objetivo('RúTA'))
+        self.assertEqual(r['experiencias']['evaluaciones_humanas_consultadas'], 2)
+        self.assertIn('paquete 42 adelante', self.inputs[-1]['experiencias_reportadas'])
+        self.assertEqual(self.inputs[0]['experiencias_reportadas'],
+                         self.auditorias[0]['experiencias_reportadas'])
+
+    def test_mision_desconocida_no_envia_contexto(self):
+        self.registrar_correccion()
+        e = self.env
+        with self.assertRaises(HTTPException) as error:
+            e['agente_crear_mision'](e['SolicitudMisionAgente'](
+                proyecto='ruta extra', objetivo='Localizar paquete 42', guardar=True))
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(self.inputs + self.auditorias, [])
 
     def test_plan_vacio_no_consume_intervalo_y_permite_reintento(self):
         e = self.env
