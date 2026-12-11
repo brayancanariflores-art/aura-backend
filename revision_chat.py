@@ -39,7 +39,7 @@ def opciones_validas(plan, normalizar, seguro):
 
 def porcentaje_sin_fuente(plan):
     # El planificador recibe descripciones de tareas, no el documento original.
-    return any(_PORCENTAJE.search(p[k]) for p in plan['pasos']
+    return any(_PORCENTAJE.search(p.get(k) or '') for p in plan['pasos']
                for k in ('descripcion', 'criterio_verificacion'))
 
 
