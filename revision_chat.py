@@ -1,5 +1,6 @@
 """Controles de presentación para planes de proyecto de solo lectura."""
 import re
+from collections import Counter
 from difflib import SequenceMatcher
 
 _PORCENTAJE = re.compile(r"%|％|\bpor\s*(?:ciento|cien)\b", re.I)
@@ -66,10 +67,21 @@ def pasos_sin_resultado(plan, normalizar):
             '', criterio)
         palabras = set(detalle.split())
         if (criterio == accion or not palabras or palabras <= _TERMINOS_GENERICOS or detalle in {
-                accion, 'ok', 'listo', 'pendiente', 'por definir', 'sin definir',
+                accion, 'ok', 'listo', 'pendiente', 'por definir', 'sin definir', 'falta definir',
                 'se logre el objetivo', 'se complete la tarea', 'se completo la tarea'}):
             pendientes.append(str(paso.get('indice', numero - 1) + 1))
     return pendientes
+
+
+def cobertura_observable(plan, normalizar):
+    """Cuenta pasos concretos por referencia, sin depender de su orden."""
+    vagos = set(pasos_sin_resultado(plan, normalizar))
+    cobertura = Counter()
+    for paso in plan['pasos']:
+        if str(paso['indice'] + 1) in vagos or porcentaje_sin_fuente({'pasos': [paso]}):
+            continue
+        cobertura.update(set(paso['evidencia_ids']))
+    return cobertura
 
 
 def omisiones(plan, cantidad, normalizar, seguro):

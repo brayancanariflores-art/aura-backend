@@ -1,5 +1,7 @@
 """Pruebas aisladas sin importar el servidor ni abrir la base de datos."""
 import ast
+import re
+import revision_chat
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -14,14 +16,15 @@ class Ciclo(unittest.TestCase):
     def setUp(self):
         source = Path(__file__).resolve().parents[1] / 'main.py'
         tree = ast.parse(source.read_text(encoding='utf8'))
-        names = {'_auditar_plan_estructural', '_comparar_planes', '_revisar_ciclo_cognitivo'}
+        names = {'normalizar_recuerdo', '_auditar_plan_estructural', '_comparar_planes', '_revisar_ciclo_cognitivo'}
         tree.body = [f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name in names]
-        self.env = dict(proyecto_validado=str, PeticionPlanAvanzado=SimpleNamespace,
+        self.env = dict(re=re, revision_chat=revision_chat, es_informacion_segura=bool,
+                        proyecto_validado=str, PeticionPlanAvanzado=SimpleNamespace,
                         consulta_ia_json=lambda *a: {}, normalizar_lista_texto=lambda x: [])
         exec(compile(tree, str(source), 'exec'), self.env)
         self.base = [paso(0, 'a'), paso(1, 'b')]
 
-    def ciclo(self, *planes):
+    def ciclo(self, *planes, opciones_chat=None):
         it = iter(planes)
         self.contextos = []
         def generar(*args, **kwargs):
@@ -29,7 +32,7 @@ class Ciclo(unittest.TestCase):
             return {'pasos': next(it)}
         self.env['_generar_plan_avanzado'] = generar
         req = SimpleNamespace(proyecto='test', objetivo='test', max_pasos=4, iteraciones=len(planes)-1)
-        return self.env['_revisar_ciclo_cognitivo'](req)
+        return self.env['_revisar_ciclo_cognitivo'](req, opciones_chat=opciones_chat)
 
     def test_invalido(self):
         r = self.ciclo([None], self.base)
@@ -52,6 +55,34 @@ class Ciclo(unittest.TestCase):
 
     def test_vacio(self):
         self.assertFalse(self.ciclo(self.base, [])['revisiones'][0]['revision_adoptada'])
+
+    def test_no_reemplaza_un_resultado_concreto_por_una_frase_vaga(self):
+        claro = dict(paso(0, 'a'), descripcion='Comprobar el inventario',
+                     criterio_verificacion='Cero etiquetas duplicadas')
+        vago = dict(claro, criterio_verificacion='Verificar que todo esté bien')
+        r = self.ciclo([claro], [vago], [claro], opciones_chat=0)
+        self.assertFalse(r['revisiones'][0]['revision_adoptada'])
+        self.assertIn('perdida_de_criterio_observable', self.contextos[2]['rechazo_previo'])
+        self.assertTrue(r['revisiones'][1]['revision_adoptada'])
+        self.assertEqual(r['plan_revisado']['pasos'], [claro])
+        self.assertEqual(r['acciones_ejecutadas'], 0)
+
+    def test_conserva_cobertura_por_referencia_si_se_reordenan_pasos(self):
+        a = dict(paso(0, 'a'), descripcion='Revisar cajas', criterio_verificacion='Cero cajas sin etiqueta')
+        b = dict(paso(1, 'b'), descripcion='Revisar bolsas', criterio_verificacion='Todo correcto')
+        nuevo_b = dict(b, indice=0, criterio_verificacion='Cada bolsa tiene un número')
+        nuevo_a = dict(a, indice=1, criterio_verificacion='Verificar')
+        r = self.ciclo([a, b], [nuevo_b, nuevo_a], opciones_chat=0)
+        self.assertFalse(r['revisiones'][0]['revision_adoptada'])
+        self.assertEqual(r['plan_revisado']['pasos'], [a, b])
+        mejor = self.ciclo([a, b], [nuevo_b, dict(a, indice=1)], opciones_chat=0)
+        self.assertTrue(mejor['revisiones'][0]['revision_adoptada'])
+
+    def test_no_considera_evidencia_un_porcentaje_sin_fuente(self):
+        a = dict(paso(0, 'a'), descripcion='Cotejar listado', criterio_verificacion='90 % completado')
+        b = dict(a, criterio_verificacion='Falta definir')
+        r = self.ciclo([a], [b], opciones_chat=0)
+        self.assertTrue(r['revisiones'][0]['revision_adoptada'])
 
     def test_ambiguo(self):
         p = [paso(0,'a'), paso(1,'a')]
