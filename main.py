@@ -66,7 +66,7 @@ ai_client = OpenAI(api_key=api_key, timeout=30.0, max_retries=1) if api_key else
 if ai_client is None:
     logger.warning("OPENAI_API_KEY no esta configurada")
 
-from calendario_chat import contexto_fecha, hora_del_chat, respuesta_calendario
+from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -3886,6 +3886,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", resultado["respuesta"])
         return resultado
+    seguimiento = _consultar_ultima_revision_chat(normal_pregunta, ahora)
+    if seguimiento is not None:
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", seguimiento)
+        return {"respuesta": seguimiento}
     # Una revisión solicitada expresamente es de lectura, aun si el objetivo
     # contiene verbos de acción. No crea misiones ni memorias automáticas.
     if re.match(r"^(?:aura )?(?:(?:prepara|haz|dame|elabora|genera|quiero) (?:un |el )?)?plan revisado\b",
@@ -4374,6 +4379,39 @@ def _revisar_ciclo_cognitivo(peticion, *, experiencias=None, opciones_chat=None)
             'nota': 'La revision es una hipotesis; requiere evaluacion humana y pruebas externas.',
             'acciones_ejecutadas': 0, 'cambios_sobre_tareas': False,
             'cambios_sobre_memoria': False, 'autorizacion_humana_obligatoria': True}
+
+
+def _consultar_ultima_revision_chat(pregunta_normalizada, ahora):
+    consulta = re.fullmatch(
+        r"(?:aura )?(?:como quedo |cuando se guardo |(?:cual es el )?estado (?:del |de la )|"
+        r"(?:dime |muestra(?:me)? )?)(?:el |la )?ultim[oa] (?:revision|ciclo)"
+        r"(?: guardad[oa])?(?: (?:de|para) (.+))?", pregunta_normalizada)
+    if consulta is None:
+        return None
+    proyecto = proyecto_validado(consulta[1]) if consulta[1] else None
+    if not proyecto:
+        return "Indica un solo proyecto registrado para consultar su última revisión."
+    with agente_db() as conn:
+        fila = conn.execute("""
+            SELECT m.objetivo, c.creado, c.estado
+            FROM ciclos_autonomos c JOIN misiones_agente m ON m.id=c.mision_id
+            WHERE m.proyecto=? ORDER BY c.creado DESC, c.rowid DESC LIMIT 1
+        """, (proyecto,)).fetchone()
+    if fila is None:
+        return f"Todavía no hay ninguna revisión guardada para {proyecto}."
+    objetivo, creado, estado = fila
+    try:
+        fecha = datetime.fromisoformat(creado)
+        if fecha.tzinfo is None:
+            fecha = fecha.replace(tzinfo=timezone.utc)
+        local = fecha.astimezone(ahora.tzinfo)
+        momento = f'El {fecha_larga(local)} a las {local:%H:%M}'
+    except (ValueError, TypeError, OverflowError):
+        momento = 'Al guardarse'
+    etiqueta = ('pendiente de revisión humana' if estado == 'pendiente_revision_humana'
+                else 'con estado ' + estado.replace('_', ' '))
+    return (f'La última revisión guardada de {proyecto} fue para «{objetivo}». '
+            f'{momento} quedó {etiqueta}.')
 
 
 def _plan_revisado_chat(pregunta):
