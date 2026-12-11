@@ -21,6 +21,8 @@ class Integracion(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / 'main.py'
         tree = ast.parse(path.read_text(encoding='utf8'))
         names = set("""
+            AfirmacionEstadoTarea verificar_estados_sqlite conectar_tareas inicializar_tareas
+            _contrastar_tareas _afirmaciones_guardadas
             PeticionPlanAvanzado PeticionCicloCognitivo SolicitudMisionAgente
             ObjetivoAutonomo EvaluacionHumanaAutonoma SolicitudResultadoAgente
             agente_db inicializar_agente autonomia_inicializar autonomia_crear_objetivo
@@ -39,7 +41,8 @@ class Integracion(unittest.TestCase):
             n.decorator_list = []
         self.inputs = []
         self.auditorias = []
-        self.env = dict(globals(), _REPORTES_EN_CURSO=set(), AGENT_DB=str(Path(tmp.name)/'test.db'),
+        self.env = dict(globals(), TASK_DB=str(Path(tmp.name)/"tareas.db"),
+                        _REPORTES_EN_CURSO=set(), AGENT_DB=str(Path(tmp.name)/'test.db'),
                         AGENT_LOCK=threading.RLock(), AUTONOMY_LOCK=threading.RLock(),
                         autorizar=lambda: None, proyectos_conocidos=lambda: ['ruta', 'otra'],
                         es_informacion_segura=bool,
@@ -64,6 +67,102 @@ class Integracion(unittest.TestCase):
         revision = datos['observaciones_para_revision']
         return {'pasos':[dict(descripcion='Buscar paquete 42', tipo='revisar_tarea_existente',
                               evidencia_ids=['42'], criterio_verificacion='Leer etiqueta' if revision else '')]}
+
+    def reporte_tarea(self, proyecto='ruta'):
+        e = self.env
+        e['inicializar_tareas']()
+        tid = 'aura_task_' + uuid.uuid4().hex
+        with e['conectar_tareas']() as db:
+            db.execute('INSERT INTO tareas (id, proyecto, descripcion) VALUES (?, ?, ?)',
+                       (tid, proyecto, 'Detalle reservado'))
+        with e['agente_db']() as db:
+            mid = e['_guardar_mision_agente'](db, 'Revisar registro', {
+                'proyecto': 'ruta', 'auditoria': {},
+                'plan': {'pasos': [{'evidencia_ids': [tid]}, {'evidencia_ids': []}]}})
+        return e['SolicitudResultadoAgente'](
+            mision_id=mid, paso_indice=0, resultado='Revisión finalizada',
+            evidencia='Constancia 123', confirmar=True,
+            afirmacion_tarea={'tarea_id': tid, 'estado_afirmado': 'completada'})
+
+    def seguimiento(self, p):
+        return self.env['agente_detalle_mision'](p.mision_id)['seguimiento_pasos'][p.paso_indice]
+
+    def test_contraste_actual_no_certifica_ejecucion_ni_resultado(self):
+        e = self.env
+        p = self.reporte_tarea()
+        e['consulta_ia_json'] = lambda *_: {'veredicto': 'verificada'}
+        e['agente_registrar_resultado'](p)
+        e['consulta_ia_json'] = lambda *_: self.fail('Consulta innecesaria')
+        inicial = self.seguimiento(p)['contraste_tarea']
+        self.assertEqual(inicial['veredicto'], 'contradicha_por_sqlite')
+        self.assertEqual(inicial['estado_actual'], 'pendiente')
+        self.assertNotIn('Detalle reservado', json.dumps(inicial))
+        with e['conectar_tareas']() as db:
+            db.execute("UPDATE tareas SET estado='completada'")
+        paso = self.seguimiento(p)
+        self.assertEqual(paso['contraste_tarea']['veredicto'], 'verificada')
+        self.assertEqual(paso['decision_humana'], 'pendiente')
+        self.assertEqual(paso['estado_reporte'], 'pendiente_verificacion')
+        self.assertFalse(paso['verificacion_independiente'])
+        self.assertFalse(paso['ejecutado_por_agente'])
+
+    def test_referencia_ajena_o_no_citada(self):
+        p = self.reporte_tarea('otra')
+        enviar = self.env['agente_registrar_resultado']
+        enviar(p)
+        dato = self.seguimiento(p)['contraste_tarea']
+        self.assertEqual(dato['veredicto'], 'sin_registro_en_proyecto')
+        self.assertIsNone(dato['estado_actual'])
+        self.assertNotIn('Detalle reservado', json.dumps(dato))
+        p.paso_indice = 1
+        self.env['consulta_ia_json'] = lambda *_: self.fail('Referencia fuera del paso')
+        with self.assertRaises(HTTPException) as error:
+            enviar(p)
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(self.seguimiento(p)['reportes'], 0)
+
+    def test_correccion_de_estado_respeta_acuse_y_ultimo_reporte(self):
+        p = self.reporte_tarea()
+        enviar = self.env['agente_registrar_resultado']
+        p.id_envio = uuid.uuid4()
+        enviar(p)
+        self.assertTrue(enviar(p)['reutilizado'])
+        p.afirmacion_tarea.estado_afirmado = 'pendiente'
+        with self.assertRaises(HTTPException) as error:
+            enviar(p)
+        self.assertEqual(error.exception.status_code, 409)
+        p.id_envio = None
+        self.assertFalse(enviar(p)['reutilizado'])
+        self.assertEqual(self.seguimiento(p)['contraste_tarea']['veredicto'], 'verificada')
+        p.afirmacion_tarea = None
+        self.assertFalse(enviar(p)['reutilizado'])
+        self.assertEqual(self.seguimiento(p)['reportes'], 3)
+        self.assertIsNone(self.seguimiento(p).get('contraste_tarea'))
+
+    def test_previa_sin_escritura_y_lectura_de_afirmacion_danada(self):
+        p = self.reporte_tarea()
+        p.confirmar = False
+        enviar = self.env['agente_registrar_resultado']
+        self.assertEqual(enviar(p)['contraste_tarea']['veredicto'], 'contradicha_por_sqlite')
+        self.assertEqual(self.seguimiento(p)['reportes'], 0)
+        p.confirmar = True
+        rid = enviar(p)['reporte_id']
+        with self.env['agente_db']() as db:
+            db.execute("UPDATE eventos_agente SET detalle='{' WHERE tipo=?",
+                       (f'afirmacion_tarea_{rid}',))
+        paso = self.seguimiento(p)
+        self.assertEqual(paso['contraste_tarea']['veredicto'], 'registro_invalido')
+        self.assertFalse(paso['verificacion_independiente'])
+
+    def test_base_ausente_no_oculta_reporte_ni_crea_archivo(self):
+        p = self.reporte_tarea()
+        self.env['agente_registrar_resultado'](p)
+        ruta = Path(self.env['TASK_DB']).with_name('ausente.db')
+        self.env['TASK_DB'] = str(ruta)
+        paso = self.seguimiento(p)
+        self.assertEqual(paso['reportes'], 1)
+        self.assertEqual(paso['contraste_tarea']['veredicto'], 'no_disponible')
+        self.assertFalse(ruta.exists())
 
     def test_reintento_exacto_recupera_reporte_sin_evaluar_ni_duplicar(self):
         e = self.env

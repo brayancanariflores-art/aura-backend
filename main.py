@@ -4471,6 +4471,9 @@ class SolicitudResultadoAgente(BaseModel):
     resultado: str = Field(min_length=5, max_length=1200)
     evidencia: str = Field(min_length=5, max_length=1200)
     confirmar: bool = False
+    afirmacion_tarea: AfirmacionEstadoTarea | None = Field(default=None, description=(
+        'Estado declarado de una tarea citada por el paso. El detalle de la misión '
+        'lo contrasta con el registro actual sin certificar el resultado completo.'))
     id_envio: uuid.UUID | None = Field(default=None, description=(
         'Usa el mismo UUID al reintentar y otro para una observación nueva. '
         'Sin UUID se reutiliza el último reporte idéntico del paso.'))
@@ -4568,6 +4571,41 @@ def _leer_evaluacion(texto):
         return {}
 
 
+def _afirmaciones_guardadas(conn, mid, ids):
+    tipos = {f'afirmacion_tarea_{rid}': rid for rid in ids}
+    if not tipos:
+        return {}
+    marcas = ','.join('?' for _ in tipos)
+    filas = conn.execute(
+        f'SELECT tipo, detalle FROM eventos_agente WHERE mision_id=? AND tipo IN ({marcas})',
+        (mid, *tipos))
+    return {tipos[tipo]: detalle for tipo, detalle in filas}
+
+
+def _contrastar_tareas(proyecto, afirmaciones):
+    """Una instantánea de estados actuales. No prueba quién ejecutó la tarea."""
+    salida, validas = {}, {}
+    for indice, texto in afirmaciones.items():
+        if texto is None:
+            continue
+        try:
+            validas[indice] = AfirmacionEstadoTarea.model_validate_json(texto).model_dump()
+        except ValueError:
+            salida[indice] = {'veredicto': 'registro_invalido'}
+    if validas:
+        try:
+            datos = verificar_estados_sqlite(proyecto, list(validas.values()))
+        except sqlite3.Error:
+            for indice in validas:
+                salida[indice] = {'veredicto': 'no_disponible'}
+        else:
+            for indice, dato in zip(validas, datos):
+                salida[indice] = {
+                    **validas[indice], 'veredicto': dato['veredicto'],
+                    'estado_actual': (dato['evidencia_sqlite'] or {}).get('estado')}
+    return salida
+
+
 @app.get('/agente/misiones/{mision_id}', tags=['AURA 7 - Agente supervisado'])
 def agente_detalle_mision(mision_id: str, _auth=Depends(autorizar)):
     mision = cargar_mision_agente(mision_id)
@@ -4582,6 +4620,10 @@ def agente_detalle_mision(mision_id: str, _auth=Depends(autorizar)):
             FROM (SELECT paso_indice, COUNT(*) AS cantidad, MAX(id) AS ultimo
                   FROM resultados_agente WHERE mision_id=? GROUP BY paso_indice) u
             JOIN resultados_agente r ON r.id=u.ultimo""", (mision_id,))}
+        guardadas = _afirmaciones_guardadas(conn, mision_id, [f[-1] for f in reportes.values()])
+        afirmaciones = {i: guardadas.get(fila[-1])
+                        for i, fila in reportes.items()}
+    contrastes = _contrastar_tareas(mision['proyecto'], afirmaciones)
     seguimiento = []
     for i, paso in enumerate(mision['plan']['pasos']):
         decision = next((d for d in ('rechazado', 'aprobado')
@@ -4594,6 +4636,7 @@ def agente_detalle_mision(mision_id: str, _auth=Depends(autorizar)):
         seguimiento.append({'paso_indice': i, 'decision_humana': decision,
                             'ejecutado_por_agente': paso.get('ejecutado') is True,
                             'reportes': cantidad, 'estado_reporte': estado, 'ultimo_reporte_id': ultimo_id,
+                            'contraste_tarea': contrastes.get(i),
                             'verificacion_independiente': False})
     mision['seguimiento_pasos'] = seguimiento
     return mision
@@ -4646,7 +4689,9 @@ def _buscar_reintento(conn, p):
             (p.mision_id, 'acuse_reporte_' + p.id_envio.hex)).fetchone()
     if fila is None:
         return None
-    if (fila[1], fila[2], fila[3]) == (p.paso_indice, p.resultado, p.evidencia):
+    afirmacion = p.afirmacion_tarea.model_dump_json() if p.afirmacion_tarea else None
+    if ((fila[1], fila[2], fila[3]) == (p.paso_indice, p.resultado, p.evidencia)
+            and _afirmaciones_guardadas(conn, p.mision_id, [fila[0]]).get(fila[0]) == afirmacion):
         return _acuse_resultado(fila[0], _leer_evaluacion(fila[4]), True)
     if p.id_envio is not None:
         raise HTTPException(409, 'El identificador de envío ya corresponde a otro reporte.')
@@ -4660,8 +4705,18 @@ def agente_registrar_resultado(peticion: SolicitudResultadoAgente, _auth=Depends
     pasos = m['plan'].get('pasos', [])
     if peticion.paso_indice >= len(pasos):
         raise HTTPException(status_code=422, detail='Paso inexistente')
+    if peticion.afirmacion_tarea:
+        refs = pasos[peticion.paso_indice].get('evidencia_ids')
+        if not isinstance(refs, list) or peticion.afirmacion_tarea.tarea_id not in refs:
+            raise HTTPException(422, 'La tarea debe estar citada en el paso reportado.')
     if not peticion.confirmar:
-        return {'estado':'vista_previa','resultado':peticion.resultado,'evidencia':peticion.evidencia,'cambios':False}
+        previa = {'estado': 'vista_previa', 'resultado': peticion.resultado,
+                  'evidencia': peticion.evidencia, 'cambios': False}
+        if peticion.afirmacion_tarea:
+            previa['contraste_tarea'] = _contrastar_tareas(
+                m['proyecto'], {peticion.paso_indice: peticion.afirmacion_tarea.model_dump_json()}
+            )[peticion.paso_indice]
+        return previa
     problema = _problema_reporte(peticion.resultado, peticion.evidencia)
     if problema:
         raise HTTPException(status_code=422, detail=problema)
@@ -4704,6 +4759,10 @@ def _evaluar_y_registrar(peticion, paso):
              json.dumps(evaluacion, ensure_ascii=False)))
         conn.execute('INSERT INTO eventos_agente (mision_id,tipo,detalle) VALUES (?,?,?)',
                      (peticion.mision_id,'resultado_reportado','Resultado humano guardado; no se modificaron tareas'))
+        if peticion.afirmacion_tarea:
+            conn.execute('INSERT INTO eventos_agente (mision_id,tipo,detalle) VALUES (?,?,?)',
+                         (peticion.mision_id, f'afirmacion_tarea_{cursor.lastrowid}',
+                          peticion.afirmacion_tarea.model_dump_json()))
         if peticion.id_envio is not None:
             conn.execute('INSERT INTO eventos_agente (mision_id,tipo,detalle) VALUES (?,?,?)',
                          (peticion.mision_id, 'acuse_reporte_' + peticion.id_envio.hex, str(cursor.lastrowid)))
