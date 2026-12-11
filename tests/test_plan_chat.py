@@ -128,6 +128,48 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(len(self.servicio.entradas), 3)
         self.assertEqual(tareas, self.aura.listar_tareas(None, None))
 
+    def test_chat_consulta_ultima_revision_guardada_por_proyecto(self):
+        with TemporaryDirectory() as carpeta, patch.object(
+                self.aura, 'AGENT_DB', str(Path(carpeta) / 'agente.db')):
+            self.aura.inicializar_agente()
+            self.aura.autonomia_inicializar()
+            pregunta = '¿Cómo quedó la última revisión de Proyecto Centinela?'
+            def consultar(texto):
+                return self.chat.post('/chat', headers=self.headers, json={
+                    'texto': texto, 'zona_horaria': 'America/New_York'}).json()['respuesta']
+            self.assertEqual(self.chat.post('/chat', json={'texto': pregunta}).status_code, 401)
+            with patch.object(self.aura, 'consulta_ia_json', side_effect=AssertionError('Consulta de lectura')):
+                self.assertIn('ninguna revisión', consultar(pregunta))
+            for proyecto, objetivo in [('Proyecto Centinela', 'Contar las etiquetas'),
+                                      ('Proyecto Centinela', 'Verificar el listado'),
+                                      ('Estrella Azul', 'Detalle de otro proyecto')]:
+                oid = self.chat.post('/autonomia/objetivos', headers=self.headers, json={
+                    'proyecto': proyecto, 'objetivo': objetivo, 'confirmar': True}).json()['objetivo_id']
+                ciclo = self.chat.post('/autonomia/ciclo', headers=self.headers,
+                                       json={'objetivo_id': oid}).json()
+                with self.aura.agente_db() as db:
+                    db.execute("UPDATE ciclos_autonomos SET creado='2026-12-11 03:30:00' WHERE id=?",
+                               (ciclo['ciclo_id'],))
+            self.servicio.entradas.clear()
+            with self.aura.agente_db() as db:
+                antes = list(db.iterdump())
+            respuesta = consultar(pregunta)
+            self.assertIn('Verificar el listado', respuesta)
+            self.assertIn('pendiente de revisión humana', respuesta)
+            self.assertIn('10 de diciembre', respuesta)
+            self.assertIn('22:30', respuesta)
+            self.assertNotIn('Contar las etiquetas', respuesta)
+            self.assertNotIn('Detalle de otro proyecto', respuesta)
+            for texto in ('Estado del último ciclo', 'Estado del último ciclo de Proyecto Centinela y Estrella Azul'):
+                self.assertIn('un solo proyecto', consultar(texto))
+            self.assertEqual(self.servicio.entradas, [])
+            with self.aura.agente_db() as db:
+                self.assertEqual(antes, list(db.iterdump()))
+                db.execute("UPDATE ciclos_autonomos SET creado='fecha antigua'")
+            recuperada = consultar(pregunta)
+            self.assertIn('Verificar el listado', recuperada)
+            self.assertIn('Al guardarse quedó pendiente de revisión humana', recuperada)
+
     def test_plan_por_chat_aislado(self):
         pedido = {'texto': 'AURA, prepara un plan revisado para Proyecto Centinela', 'progresivo': True}
         tareas = self.aura.listar_tareas(None, None)
