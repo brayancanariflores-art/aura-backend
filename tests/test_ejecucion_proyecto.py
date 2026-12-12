@@ -1,0 +1,120 @@
+"""Ejecución con SQLite persistente, sin proveedor ni dispositivo."""
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from fastapi import HTTPException
+from ejecucion_proyecto import Ejecuciones
+
+
+class EjecucionProyecto(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.db = Path(tmp) / 'agente.db'
+        self.llamadas = []
+        self.alcance = [{'tarea_id': 'ejemplo-a', 'estado_afirmado': 'pendiente'},
+                        {'tarea_id': 'ejemplo-b', 'estado_afirmado': 'completada'}]
+        self.motor = self.conectar()
+
+    def conectar(self):
+        def verificar(proyecto, afirmaciones):
+            self.llamadas.append((proyecto, afirmaciones[0]['tarea_id']))
+            return [{'veredicto': 'verificada', 'evidencia_sqlite': {'estado': afirmaciones[0]['estado_afirmado']}}]
+        return Ejecuciones(lambda: sqlite3.connect(self.db), verificar)
+
+    def test_reinicio_retoma_el_siguiente_paso_y_cierra(self):
+        m = self.motor
+        m.crear('uno', 'Ruta', 'continuo', self.alcance)
+        m.paso('uno')
+        nuevo = self.conectar()
+        nuevo.recuperar()
+        nuevo.recuperar()
+        self.assertEqual(self.llamadas, [('Ruta','ejemplo-a'), ('Ruta','ejemplo-b')])
+        resultado = nuevo.obtener('uno')
+        self.assertEqual(resultado['estado'], 'finalizada')
+        self.assertEqual(len(resultado['evidencias']), 2)
+        self.assertEqual(resultado['pendientes'], [])
+        self.assertTrue(resultado['requiere_autorizacion_otro_proyecto'])
+        self.assertEqual(m.crear('uno', 'Ruta', 'continuo', self.alcance), resultado)
+        with self.assertRaises(HTTPException):
+            m.crear('uno', 'Otro', 'continuo', self.alcance)
+
+    def test_cambio_de_modo_respeta_pausa_revision_e_id_del_envio(self):
+        m = self.motor
+        m.crear('uno', 'Ruta', 'supervisado', self.alcance)
+        m.control('uno', 'aprobar', 0)
+        m.control('uno', 'pausar', 1)
+        cambio = m.control('uno', 'pasar_a_continuo', 2)
+        self.assertEqual((cambio['modo'], cambio['estado']), ('continuo', 'pausada'))
+        m = self.conectar()
+        m.recuperar()
+        self.assertEqual(len(self.llamadas), 1)
+        self.assertEqual(m.crear('uno', 'Ruta', 'supervisado', self.alcance), cambio)
+        with self.assertRaises(HTTPException):
+            m.crear('uno', 'Ruta', 'continuo', self.alcance)
+        with self.assertRaises(HTTPException):
+            m.control('uno', 'reanudar', 2)
+        m.control('uno', 'reanudar', 3)
+        vuelta = m.control('uno', 'pasar_a_supervisado', 4)
+        self.assertEqual(vuelta['estado'], 'espera_decision')
+        self.assertFalse(m.paso('uno'))
+        m.control('uno', 'pasar_a_continuo', 5)
+        m.recuperar()
+        final = m.obtener('uno')
+        self.assertEqual(final['estado'], 'finalizada')
+        self.assertEqual(len(final['evidencias']), 2)
+        self.assertEqual(final['historial'][3]['detalle'], {'anterior': 'supervisado', 'nuevo': 'continuo'})
+        with self.assertRaises(HTTPException):
+            m.control('uno', 'pasar_a_supervisado', final['revision'])
+
+    def test_corregir_solo_el_paso_pendiente_conserva_autorizacion_y_evidencia(self):
+        m = self.motor
+        m.crear('uno', 'Ruta', 'supervisado', self.alcance)
+        m.control('uno', 'aprobar', 0)
+        for paso, revision in [(1, 1), (2, 0)]:
+            with self.assertRaises(HTTPException):
+                m.corregir('uno', paso, 'pendiente', revision, True)
+        previa = m.corregir('uno', 2, 'pendiente', 1, False)
+        self.assertEqual(previa['anterior'], 'completada')
+        self.assertEqual(m.obtener('uno')['revision'], 1)
+        corregida = m.corregir('uno', 2, 'pendiente', 1, True)
+        self.assertEqual(corregida['pendientes'], [{'tarea_id':'ejemplo-b', 'estado_afirmado':'pendiente'}])
+        self.assertEqual(len(corregida['evidencias']), 1)
+        m = self.conectar()
+        self.assertEqual(m.crear('uno', 'Ruta', 'supervisado', self.alcance), corregida)
+        with self.assertRaises(HTTPException):
+            m.crear('uno', 'Ruta', 'supervisado', corregida['alcance'])
+        final = m.control('uno', 'aprobar', 2)
+        self.assertEqual(final['evidencias'][-1]['estado_afirmado'], 'pendiente')
+        self.assertEqual(final['historial'][2]['detalle']['anterior'], 'completada')
+        with self.assertRaises(HTTPException):
+            m.corregir('uno', 2, 'completada', final['revision'], True)
+
+    def test_trabajadores_concurrentes_no_duplican_verificaciones(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.motor.crear('uno', 'Ruta', 'continuo', self.alcance)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            trabajos = [pool.submit(self.conectar().recuperar) for _ in range(3)]
+            for trabajo in trabajos:
+                trabajo.result(timeout=5)
+        self.assertEqual(self.llamadas, [('Ruta','ejemplo-a'), ('Ruta','ejemplo-b')])
+        self.assertEqual(self.motor.obtener('uno')['revision'], 2)
+
+    def test_supervision_pausa_y_cancelacion_persisten(self):
+        m = self.motor
+        r = m.crear('dos', 'Ruta', 'supervisado', self.alcance)
+        m.recuperar()
+        self.assertEqual(self.llamadas, [])
+        r = m.control('dos', 'aprobar', r['revision'])
+        self.assertEqual(len(r['evidencias']), 1)
+        with self.assertRaises(HTTPException):
+            m.control('dos', 'aprobar', 0)
+        r = m.control('dos', 'pausar', r['revision'])
+        m = self.conectar()
+        m.recuperar()
+        r = m.control('dos', 'cancelar', r['revision'])
+        self.assertEqual(r['estado'], 'cancelada')
+        with self.assertRaises(HTTPException):
+            m.control('dos', 'reanudar', r['revision'])
+        self.assertEqual(len(self.llamadas), 1)

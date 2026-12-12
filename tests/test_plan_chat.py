@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -127,6 +128,98 @@ class ChatPrivado(unittest.TestCase):
         self.assertIn('Cotejar la etiqueta', recuperado.json()['respuesta'])
         self.assertEqual(len(self.servicio.entradas), 3)
         self.assertEqual(tareas, self.aura.listar_tareas(None, None))
+
+    def test_ejecucion_continua_verifica_solo_el_alcance_confirmado(self):
+        from ejecucion_proyecto import Ejecuciones
+        with TemporaryDirectory() as carpeta, patch.object(
+                self.aura, 'AGENT_DB', str(Path(carpeta) / 'agente.db')):
+            motor = Ejecuciones(self.aura.agente_db, self.aura.verificar_estados_sqlite)
+            tid = self.aura.listar_tareas('Proyecto Centinela', None)[0]['id']
+            eid = str(uuid.uuid4())
+            ruta = '/autonomia/ejecuciones'
+            solicitud = {'proyecto': 'Proyecto Centinela', 'modo': 'continuo', 'id_envio': eid,
+                         'afirmaciones': [{'tarea_id': tid, 'estado_afirmado': 'pendiente'},
+                                         {'tarea_id': tid, 'estado_afirmado': 'completada'}]}
+            with patch.object(self.aura, 'ejecuciones', motor):
+                self.assertEqual(self.chat.post(ruta, json=solicitud).status_code, 401)
+                self.assertEqual(self.chat.post(ruta, headers=self.headers, json=solicitud).json()['estado'],
+                                 'vista_previa')
+                self.assertEqual(self.chat.get(f'{ruta}/{eid}', headers=self.headers).status_code, 404)
+                self.chat.post(ruta, headers=self.headers, json={**solicitud, 'confirmar': True}).raise_for_status()
+                final = self.chat.get(f'{ruta}/{eid}', headers=self.headers).json()
+                self.assertEqual((final['estado'], final['siguiente']), ('bloqueada', 1))
+                self.assertEqual([e['veredicto'] for e in final['evidencias']],
+                                 ['verificada', 'contradicha_por_sqlite'])
+                corregir = f'{ruta}/{eid}/correccion'
+                pedido = {'paso': 2, 'estado_esperado': 'pendiente', 'revision': final['revision']}
+                self.assertEqual(self.chat.post(corregir, json=pedido).status_code, 401)
+                self.assertEqual(self.chat.post(corregir, headers=self.headers,
+                                                json={**pedido, 'tarea_id': tid}).status_code, 422)
+                previa = self.chat.post(corregir, headers=self.headers, json=pedido).json()
+                self.assertEqual((previa['estado'], previa['anterior']), ('vista_previa', 'completada'))
+                original = final
+                final = self.chat.post(corregir, headers=self.headers, json={**pedido, 'confirmar': True}).json()
+                self.assertEqual((final['estado'], final['evidencias']), ('bloqueada', original['evidencias']))
+                self.assertEqual(final['pendientes'], [solicitud['afirmaciones'][0]])
+                control = f'{ruta}/{eid}/control'
+                cambio = {'accion': 'pasar_a_supervisado', 'revision': final['revision']}
+                self.assertEqual(self.chat.post(control, headers=self.headers, json=cambio).json()['estado'],
+                                 'vista_previa')
+                self.assertEqual(self.chat.get(f'{ruta}/{eid}', headers=self.headers).json(), final)
+                confirmado = self.chat.post(control, headers=self.headers, json={**cambio, 'confirmar': True}).json()
+                self.assertEqual((confirmado['modo'], confirmado['estado']), ('supervisado', 'bloqueada'))
+                self.assertEqual(confirmado['evidencias'], final['evidencias'])
+                decision = {'accion': 'cancelar', 'revision': confirmado['revision'], 'confirmar': True}
+                cancelada = self.chat.post(f'{ruta}/{eid}/control', headers=self.headers, json=decision).json()
+                self.assertEqual(cancelada['estado'], 'cancelada')
+
+    def test_reinicio_aisla_tareas_con_estado_ilegible(self):
+        from ejecucion_proyecto import Ejecuciones
+        with TemporaryDirectory() as carpeta, patch.object(
+                self.aura, 'AGENT_DB', str(Path(carpeta) / 'agente.db')), patch.object(
+                self.aura, 'TASK_DB', str(Path(carpeta) / 'tareas.db')):
+            self.aura.inicializar_tareas()
+            motor = Ejecuciones(self.aura.agente_db, self.aura.verificar_estados_sqlite)
+            for proyecto in ('Proyecto Centinela', 'Estrella Azul'):
+                self.aura.guardar_tarea(proyecto, 'Contar muestras')
+                tid = self.aura.listar_tareas(proyecto, None)[0]['id']
+                motor.crear(proyecto, proyecto, 'continuo',
+                            [{'tarea_id': tid, 'estado_afirmado': 'pendiente'}])
+            with sqlite3.connect(self.aura.TASK_DB) as db:
+                db.execute("UPDATE tareas SET estado=? WHERE proyecto='Proyecto Centinela'", (b'ilegible',))
+            motor.recuperar()
+            motor.recuperar()
+            mala = motor.obtener('Proyecto Centinela')
+            self.assertEqual((mala['estado'], mala['siguiente'], mala['revision']), ('bloqueada', 0, 1))
+            self.assertEqual(mala['evidencias'][0]['veredicto'], 'registro_no_disponible')
+            self.assertIsNone(mala['evidencias'][0]['estado_observado'])
+            buena = motor.obtener('Estrella Azul')
+            self.assertEqual((buena['estado'], buena['siguiente'], buena['revision']), ('finalizada', 1, 1))
+            self.assertEqual(buena['evidencias'][0]['veredicto'], 'verificada')
+
+    def test_recuperar_ejecucion_por_proyecto_desde_un_cliente_nuevo(self):
+        from ejecucion_proyecto import Ejecuciones
+        with TemporaryDirectory() as carpeta, patch.object(
+                self.aura, 'AGENT_DB', str(Path(carpeta) / 'agente.db')):
+            motor = Ejecuciones(self.aura.agente_db, self.aura.verificar_estados_sqlite)
+            ruta = '/autonomia/ejecuciones'
+            proyecto = {'proyecto': 'Proyecto Centinela'}
+            with patch.object(self.aura, 'ejecuciones', motor):
+                def consultar():
+                    r = self.chat.get(ruta, params=proyecto, headers=self.headers)
+                    self.assertEqual(r.status_code, 200)
+                    return r.json()['ejecucion']
+                self.assertEqual(self.chat.get(ruta, params=proyecto).status_code, 401)
+                self.assertIsNone(consultar())
+                alcance = [{'tarea_id': 'aura_task_' + '0'*32, 'estado_afirmado': 'pendiente'}]
+                motor.crear('primera', 'Proyecto Centinela', 'supervisado', alcance)
+                motor.control('primera', 'cancelar', 0)
+                self.assertEqual(consultar()['estado'], 'cancelada')
+                motor.crear('segunda', 'Proyecto Centinela', 'supervisado', alcance)
+                motor.control('segunda', 'pausar', 0)
+                motor.crear('ajena', 'Estrella Azul', 'continuo', alcance)
+                self.assertEqual(consultar(), motor.obtener('segunda'))
+                self.assertEqual(self.chat.get(ruta, headers=self.headers).status_code, 422)
 
     def test_chat_consulta_ultima_revision_guardada_por_proyecto(self):
         with TemporaryDirectory() as carpeta, patch.object(

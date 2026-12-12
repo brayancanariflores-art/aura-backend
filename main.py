@@ -1,4 +1,6 @@
 import json
+from contextlib import asynccontextmanager
+import asyncio
 from contextvars import ContextVar
 from time import monotonic
 from urllib.parse import urlparse
@@ -22,7 +24,7 @@ from html import unescape
 import revision_chat
 import chromadb
 import uvicorn
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -39,7 +41,16 @@ from pydantic import BaseModel, Field
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("aura")
 
-app = FastAPI(title="Aura Cloud Brain", version="5.0.0")
+@asynccontextmanager
+async def vida_aplicacion(app):
+    recuperacion = asyncio.create_task(asyncio.to_thread(ejecuciones.recuperar))
+    try:
+        yield
+    finally:
+        await recuperacion
+
+
+app = FastAPI(title="Aura Cloud Brain", version="5.0.0", lifespan=vida_aplicacion)
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
 DATA_DIR = os.getenv("AURA_DATA_DIR", "/data")
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -2979,6 +2990,9 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
         registro = reales.get(tarea_id)
         if registro is None:
             veredicto = "sin_registro_en_proyecto"
+        elif not isinstance(registro["estado"], str):
+            veredicto = "registro_no_disponible"
+            registro = None
         elif registro["estado"] == estado_afirmado:
             veredicto = "verificada"
         else:
@@ -4868,6 +4882,74 @@ def autonomia_inicializar():
 
 
 autonomia_inicializar()
+
+from ejecucion_proyecto import Ejecuciones
+
+ejecuciones = Ejecuciones(agente_db, verificar_estados_sqlite)
+
+
+class AutorizacionComprobaciones(PeticionVerificarHechos):
+    id_envio: uuid.UUID
+    modo: str = Field(pattern=r'^(supervisado|continuo)$')
+    confirmar: bool = False
+
+
+class DecisionComprobaciones(BaseModel):
+    accion: str = Field(pattern=r'^(aprobar|rechazar|pausar|cancelar|reanudar|pasar_a_supervisado|pasar_a_continuo)$')
+    revision: int = Field(ge=0)
+    confirmar: bool = False
+
+
+class CorreccionComprobacion(BaseModel):
+    model_config = {'extra': 'forbid'}
+    paso: int = Field(ge=1, le=20)
+    revision: int = Field(ge=0)
+    estado_esperado: str = Field(pattern=r'^(pendiente|completada)$')
+    confirmar: bool = False
+
+
+@app.post('/autonomia/ejecuciones/{eid}/correccion')
+def corregir_comprobacion(eid: uuid.UUID, p: CorreccionComprobacion, _auth=Depends(autorizar)):
+    return ejecuciones.corregir(str(eid), p.paso, p.estado_esperado, p.revision, p.confirmar)
+
+
+@app.post('/autonomia/ejecuciones')
+def autorizar_comprobaciones(p: AutorizacionComprobaciones, trabajos: BackgroundTasks, _auth=Depends(autorizar)):
+    proyecto = proyecto_validado(p.proyecto)
+    if not proyecto:
+        raise HTTPException(422, 'Se requiere un proyecto registrado')
+    alcance = [a.model_dump() for a in p.afirmaciones]
+    if not p.confirmar:
+        return {'estado': 'vista_previa', 'proyecto': proyecto, 'modo': p.modo, 'alcance': alcance}
+    eid = str(p.id_envio)
+    resultado = ejecuciones.crear(eid, proyecto, p.modo, alcance)
+    if resultado['estado'] == 'activa':
+        trabajos.add_task(ejecuciones.continuar, eid)
+    return resultado
+
+
+@app.get('/autonomia/ejecuciones')
+def consultar_ejecucion_proyecto(proyecto: str, _auth=Depends(autorizar)):
+    nombre = proyecto_validado(proyecto)
+    if not nombre:
+        raise HTTPException(422, 'Se requiere un proyecto registrado')
+    return {'ejecucion': ejecuciones.ultima_del_proyecto(nombre)}
+
+
+@app.get('/autonomia/ejecuciones/{eid}')
+def consultar_comprobaciones(eid: uuid.UUID, _auth=Depends(autorizar)):
+    return ejecuciones.obtener(str(eid))
+
+
+@app.post('/autonomia/ejecuciones/{eid}/control')
+def decidir_comprobaciones(eid: uuid.UUID, p: DecisionComprobaciones, trabajos: BackgroundTasks,
+                          _auth=Depends(autorizar)):
+    if not p.confirmar:
+        return {'estado': 'vista_previa', 'propuesta': p.accion, 'actual': ejecuciones.obtener(str(eid))}
+    resultado = ejecuciones.control(str(eid), p.accion, p.revision)
+    if resultado['estado'] == 'activa':
+        trabajos.add_task(ejecuciones.continuar, str(eid))
+    return resultado
 
 
 class ObjetivoAutonomo(BaseModel):
