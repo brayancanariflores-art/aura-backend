@@ -1,0 +1,179 @@
+"""Ejecuciones durables de comprobaciones locales previamente autorizadas."""
+import json
+import sqlite3
+from fastapi import HTTPException
+
+
+class Ejecuciones:
+    def __init__(self, conectar, verificar):
+        self.conectar = conectar
+        self.verificar = verificar
+        with conectar() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS ejecuciones_proyecto (
+                    id TEXT PRIMARY KEY, proyecto TEXT NOT NULL, modo TEXT NOT NULL,
+                    alcance TEXT NOT NULL, estado TEXT NOT NULL, siguiente INTEGER DEFAULT 0,
+                    revision INTEGER NOT NULL DEFAULT 0);
+                CREATE UNIQUE INDEX IF NOT EXISTS ejecucion_abierta_proyecto
+                    ON ejecuciones_proyecto(proyecto COLLATE NOCASE)
+                    WHERE estado NOT IN ('finalizada','cancelada');
+                CREATE TABLE IF NOT EXISTS historial_ejecucion (
+                    ejecucion TEXT NOT NULL, revision INTEGER NOT NULL, evento TEXT NOT NULL,
+                    detalle TEXT NOT NULL, creado TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY(ejecucion, revision));
+            """)
+
+    def _fila(self, db, eid):
+        db.row_factory = sqlite3.Row
+        fila = db.execute('SELECT * FROM ejecuciones_proyecto WHERE id=?', (eid,)).fetchone()
+        if fila is None:
+            raise HTTPException(404, 'Ejecución desconocida')
+        return fila
+
+    def crear(self, eid, proyecto, modo, alcance):
+        datos = json.dumps(alcance, sort_keys=True)
+        with self.conectar() as db:
+            db.execute('BEGIN IMMEDIATE')
+            # Un reenvío se compara con la autorización inicial, aun si cambió el modo.
+            anterior = db.execute("""
+                SELECT proyecto, COALESCE((
+                    SELECT json_extract(h.detalle, '$.anterior') FROM historial_ejecucion h
+                    WHERE h.ejecucion=e.id AND h.evento='cambio_modo'
+                    ORDER BY h.revision LIMIT 1), modo), alcance
+                FROM ejecuciones_proyecto e WHERE id=?""", (eid,)).fetchone()
+            if anterior is None:
+                try:
+                    db.execute('INSERT INTO ejecuciones_proyecto(id,proyecto,modo,alcance,estado) VALUES (?,?,?,?,?)',
+                               (eid, proyecto, modo, datos, 'activa' if modo == 'continuo' else 'espera_decision'))
+                except sqlite3.IntegrityError:
+                    raise HTTPException(409, 'El proyecto ya tiene una ejecución abierta')
+                db.execute("INSERT INTO historial_ejecucion(ejecucion,revision,evento,detalle) VALUES (?,0,'autorizada','{}')", (eid,))
+            elif anterior != (proyecto, modo, datos):
+                raise HTTPException(409, 'El identificador ya tiene otro alcance autorizado')
+        return self.obtener(eid)
+
+    def obtener(self, eid):
+        with self.conectar() as db:
+            db.execute('BEGIN')
+            return self._detalle(db, self._fila(db, eid))
+
+    def ultima_del_proyecto(self, proyecto):
+        with self.conectar() as db:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN')
+            fila = db.execute('SELECT * FROM ejecuciones_proyecto WHERE proyecto=? COLLATE NOCASE '
+                              'ORDER BY rowid DESC LIMIT 1', (proyecto,)).fetchone()
+            return self._detalle(db, fila) if fila is not None else None
+
+    def _detalle(self, db, fila):
+        alcance = self._alcance_vigente(db, fila)
+        eventos = db.execute('SELECT revision,evento,detalle,creado FROM historial_ejecucion WHERE ejecucion=? ORDER BY revision',
+                             (fila['id'],)).fetchall()
+        historial = [{**dict(e), 'detalle': json.loads(e['detalle'])} for e in eventos]
+        return {**dict(fila), 'alcance': alcance, 'historial': historial,
+                'evidencias': [e['detalle'] for e in historial if 'veredicto' in e['detalle']],
+                'pendientes': alcance[fila['siguiente']:],
+                'propuesta': ('Revisa las evidencias. ¿Autorizas otro proyecto o alcance?'
+                              if fila['estado'] == 'finalizada' else None),
+                'requiere_autorizacion_otro_proyecto': True}
+
+    def _registrar(self, db, fila, estado, siguiente, evento, detalle):
+        revision = fila['revision'] + 1
+        db.execute('UPDATE ejecuciones_proyecto SET estado=?,siguiente=?,revision=? WHERE id=?',
+                   (estado, siguiente, revision, fila['id']))
+        db.execute('INSERT INTO historial_ejecucion(ejecucion,revision,evento,detalle) VALUES (?,?,?,?)',
+                   (fila['id'], revision, evento, json.dumps(detalle)))
+
+    def _alcance_vigente(self, db, fila):
+        # El alcance original sigue identificando los reenvíos de la autorización.
+        alcance = json.loads(fila['alcance'])
+        for evento in db.execute("""
+                SELECT detalle FROM historial_ejecucion WHERE ejecucion=? AND evento='paso_corregido'
+                ORDER BY revision""", (fila['id'],)):
+            cambio = json.loads(evento[0])
+            alcance[cambio['paso'] - 1]['estado_afirmado'] = cambio['nuevo']
+        return alcance
+
+    def corregir(self, eid, paso, nuevo, revision, confirmar):
+        with self.conectar() as db:
+            db.execute('BEGIN IMMEDIATE' if confirmar else 'BEGIN')
+            fila = self._fila(db, eid)
+            if (revision != fila['revision'] or paso != fila['siguiente'] + 1
+                    or fila['estado'] not in ('espera_decision', 'pausada', 'bloqueada')):
+                raise HTTPException(409, 'La corrección requiere el paso pendiente y la revisión vigente')
+            actual = self._alcance_vigente(db, fila)[paso - 1]
+            if nuevo not in ('completada', 'pendiente') or nuevo == actual['estado_afirmado']:
+                raise HTTPException(422, 'Elige un estado esperado distinto para esta tarea')
+            detalle = {'paso': paso, 'tarea_id': actual['tarea_id'],
+                       'anterior': actual['estado_afirmado'], 'nuevo': nuevo}
+            if not confirmar:
+                return {'estado': 'vista_previa', 'revision': revision, **detalle}
+            self._registrar(db, fila, fila['estado'], fila['siguiente'], 'paso_corregido', detalle)
+        return self.obtener(eid)
+
+    def _comprobar(self, db, fila):
+        alcance = self._alcance_vigente(db, fila)
+        indice = fila['siguiente']
+        afirmacion = alcance[indice]
+        try:
+            dato, = self.verificar(fila['proyecto'], [afirmacion])
+        except sqlite3.Error:
+            dato = {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None}
+        evidencia = {**afirmacion, 'paso': indice + 1, 'veredicto': dato['veredicto'],
+                     'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
+        if dato['veredicto'] != 'verificada':
+            self._registrar(db, fila, 'bloqueada', indice, 'requiere_revision', evidencia)
+            return
+        siguiente = indice + 1
+        estado = 'activa' if fila['modo'] == 'continuo' else 'espera_decision'
+        self._registrar(db, fila, 'finalizada' if siguiente == len(alcance) else estado,
+                        siguiente, 'estado_comprobado', evidencia)
+
+    def paso(self, eid):
+        with self.conectar() as db:
+            db.execute('BEGIN IMMEDIATE')
+            fila = self._fila(db, eid)
+            if fila['estado'] != 'activa':
+                return False
+            self._comprobar(db, fila)
+            return True
+
+    def continuar(self, eid):
+        while self.paso(eid):
+            pass
+
+    def recuperar(self):
+        with self.conectar() as db:
+            ids = db.execute("SELECT id FROM ejecuciones_proyecto WHERE estado='activa'").fetchall()
+        for eid, in ids:
+            self.continuar(eid)
+
+    def control(self, eid, accion, revision):
+        with self.conectar() as db:
+            db.execute('BEGIN IMMEDIATE')
+            fila = self._fila(db, eid)
+            estado = fila['estado']
+            if revision != fila['revision'] or estado in ('finalizada', 'cancelada'):
+                raise HTTPException(409, 'Consulta el estado vigente antes de decidir')
+            if accion == 'aprobar' and estado == 'espera_decision':
+                self._comprobar(db, fila)
+            elif accion in ('pasar_a_supervisado', 'pasar_a_continuo'):
+                modo = accion.removeprefix('pasar_a_')
+                if modo == fila['modo']:
+                    raise HTTPException(409, 'La ejecución ya está en el modo solicitado')
+                db.execute('UPDATE ejecuciones_proyecto SET modo=? WHERE id=?', (modo, eid))
+                if estado in ('activa', 'espera_decision'):
+                    estado = 'activa' if modo == 'continuo' else 'espera_decision'
+                self._registrar(db, fila, estado, fila['siguiente'], 'cambio_modo',
+                                {'anterior': fila['modo'], 'nuevo': modo})
+            else:
+                if accion in ('cancelar', 'rechazar'):
+                    nuevo = 'cancelada'
+                elif accion == 'pausar' and estado in ('activa', 'espera_decision'):
+                    nuevo = 'pausada'
+                elif accion == 'reanudar' and estado in ('pausada', 'bloqueada'):
+                    nuevo = 'activa' if fila['modo'] == 'continuo' else 'espera_decision'
+                else:
+                    raise HTTPException(409, 'Decisión incompatible con el estado actual')
+                self._registrar(db, fila, nuevo, fila['siguiente'], accion, {})
+        return self.obtener(eid)
