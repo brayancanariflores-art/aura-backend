@@ -19,8 +19,15 @@ def tabla(cabeceras, filas):
                 detalle=f'{len(filas)} filas de datos y {len(cabeceras)} columnas.')
 
 
+def objeto_sin_duplicados(pares):
+    objeto = dict(pares)
+    if len(objeto) != len(pares):
+        raise ValueError('El objeto JSON contiene una clave repetida.')
+    return objeto
+
+
 def leer_json(texto):
-    registros = json.loads(texto)
+    registros = json.loads(texto, object_pairs_hook=objeto_sin_duplicados)
     if not isinstance(registros, list) or not registros or not all(isinstance(r, dict) for r in registros):
         raise ValueError('Se necesita una lista de objetos JSON.')
     claves = list(registros[0])
@@ -53,7 +60,48 @@ HERRAMIENTAS = {'json': leer_json, 'csv': leer_delimitado, 'python': revisar_pyt
 ALIAS = {'tsv': 'csv', 'py': 'python', 'tex': 'latex'}
 
 
-def revisar_bloque(formato, texto):
+def leer_criterios(texto):
+    try:
+        reglas = json.loads(texto, object_pairs_hook=objeto_sin_duplicados)
+    except (ValueError, RecursionError):
+        raise ValueError('Los criterios de tabla deben ser un objeto JSON válido.') from None
+    if not isinstance(reglas, dict) or not reglas or reglas.keys() - {'columnas', 'filas'}:
+        raise ValueError('Indica columnas obligatorias, un número de filas o ambos en criterios-tabla.')
+    if 'columnas' in reglas:
+        nombres = reglas['columnas']
+        if (not isinstance(nombres, list) or not 1 <= len(nombres) <= 20
+                or any(not isinstance(n, str) or not n.strip() for n in nombres)
+                or len(set(nombres)) != len(nombres)):
+            raise ValueError('Indica entre 1 y 20 nombres de columna distintos y no vacíos.')
+    if 'filas' in reglas and (type(reglas['filas']) is not int or not 1 <= reglas['filas'] <= 100):
+        raise ValueError('El número esperado de filas debe ser un entero entre 1 y 100.')
+    return reglas
+
+
+def contrastar_tabla(resultado, reglas):
+    comprobaciones = {}
+    if 'columnas' in reglas:
+        cabeceras = resultado['cabeceras']
+        ausentes = [n for n in reglas['columnas'] if n not in cabeceras]
+        repetidas = [n for n in reglas['columnas'] if cabeceras.count(n) > 1]
+        comprobaciones['columnas'] = not (ausentes or repetidas)
+        if ausentes:
+            resultado['detalle'] += ' Columnas ausentes: ' + ', '.join(ausentes) + '.'
+        if repetidas:
+            resultado['detalle'] += ' Cabeceras repetidas: ' + ', '.join(repetidas) + '.'
+        if comprobaciones['columnas']:
+            resultado['detalle'] += ' Están todas las columnas obligatorias.'
+    if 'filas' in reglas:
+        comprobaciones['filas'] = len(resultado['filas']) == reglas['filas']
+        resultado['detalle'] += f" Se esperaban {reglas['filas']} filas de datos."
+    resultado['comprobaciones'] = comprobaciones
+    cumple = all(comprobaciones.values())
+    resultado['estado'] = 'criterios_cumplidos' if cumple else 'criterios_incumplidos'
+    veredicto = 'Cumple los criterios.' if cumple else 'Hay criterios sin cumplir.'
+    resultado['detalle'] = veredicto + ' ' + resultado['detalle']
+
+
+def revisar_bloque(formato, texto, criterios=None):
     formato = ALIAS.get(formato, formato)
     # Con formato explícito se respeta el significado indicado. Solo en automático
     # se revisa el plan tras un diagnóstico, probando otro lector de datos.
@@ -73,6 +121,8 @@ def revisar_bloque(formato, texto):
         except (ValueError, csv.Error, RecursionError) as error:
             intentos.append({'herramienta': nombre, 'detalle': str(error)[:180]})
             continue
+        if criterios:
+            contrastar_tabla(resultado, criterios)
         return {**resultado, 'herramienta': nombre, 'intentos_previos': intentos}
     return dict(tipo='diagnostico', estado='requiere_revision', intentos_previos=intentos,
                 detalle=intentos[-1]['detalle'] if intentos else 'Formato sin herramienta local.')
@@ -92,13 +142,25 @@ def plan_espacio(pregunta):
         patron = re.compile(r'```([\w-]*)[ \t]*\r?\n(.*?)^\x60{3}[ \t]*(?=\r?$)', re.M | re.S)
         while cuerpo:
             bloque = patron.match(cuerpo)
-            if not bloque or len(bloques) == 4:
+            if not bloque:
                 return {'respuesta': 'Usa hasta cuatro bloques delimitados con tres acentos graves.'}
-            bloques.append((bloque[1].lower(), bloque[2]))
+            formato = bloque[1].lower()
+            if formato == 'criterios-tabla':
+                if not bloques or len(bloques[-1]) != 2 or bloques[-1][0] not in ('', 'csv', 'tsv', 'json'):
+                    return {'respuesta': 'Coloca un solo bloque criterios-tabla después de la tabla que quieras verificar.'}
+                try:
+                    reglas = leer_criterios(bloque[2])
+                except ValueError as error:
+                    return {'respuesta': str(error)}
+                bloques[-1] = (*bloques[-1], reglas)
+            elif len(bloques) == 4:
+                return {'respuesta': 'Usa hasta cuatro bloques de datos.'}
+            else:
+                bloques.append((formato, bloque[2]))
             cuerpo = cuerpo[bloque.end():].strip()
     elif cuerpo:
         bloques.append(('', cuerpo))
-    if not bloques or any(not texto.strip() for _, texto in bloques):
+    if not bloques or any(not bloque[1].strip() for bloque in bloques):
         return {'respuesta': 'Añade datos o un bloque de código o fórmula para revisar.'}
     return bloques
 
@@ -144,6 +206,12 @@ def evidencia_del_espacio(ruta, proyecto, mision=''):
                 r = resultados[indice]
                 detalle = descripciones.get((r['tipo'], r['estado']),
                     'Sin comprobación concluyente. Revisa el diagnóstico del bloque.')
+                if r['tipo'] == 'tabla' and r['estado'] in ('criterios_cumplidos', 'criterios_incumplidos'):
+                    # Solo etiquetas fijas llegan al plan del proyecto, nunca nombres ni celdas.
+                    etiquetas = {'columnas': 'Columnas obligatorias', 'filas': 'Cantidad de filas'}
+                    detalle = ' '.join(f"{nombre}: {'cumple' if cumple else 'requiere corrección'}."
+                                       for clave, nombre in etiquetas.items()
+                                       if isinstance(cumple := r['comprobaciones'].get(clave), bool))
             pasos.append(f'Bloque {indice + 1}: {detalle}')
         return '\n'.join(pasos)
     except (sqlite3.Error, ValueError, KeyError, TypeError):
