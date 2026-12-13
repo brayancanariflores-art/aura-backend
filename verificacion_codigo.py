@@ -46,6 +46,36 @@ def comprobar_compilacion(fuente):
             "verificacion_codigo": {**evidencia, "ejecutado": False}}
 
 
+def recuperar_dos_puntos(fuente, original):
+    """Acepta una inserción indicada por CPython solo si compila el módulo entero."""
+    error = original["verificacion_codigo"]
+    if (error.get("detalle") != "expected ':'" or not isinstance(error.get("linea"), int)
+            or not isinstance(error.get("columna"), int)):
+        return fuente, original
+    lineas = re.split(r"(\r\n|\r|\n)", fuente)
+    indice = 2 * (error["linea"] - 1)
+    columna = error["columna"] - 1
+    if not 0 <= indice < len(lineas):
+        return fuente, original
+    linea = lineas[indice]
+    if not 0 <= columna <= len(linea) or not re.fullmatch(r"[ \t]*(?:#.*)?", linea[columna:]):
+        return fuente, original
+    posicion = len(linea[:columna].rstrip(" \t"))
+    lineas[indice] = linea[:posicion] + ":" + linea[posicion:]
+    candidata = "".join(lineas)
+    verificada = comprobar_compilacion(candidata)
+    estado = verificada["verificacion_codigo"]["estado"]
+    if estado == "compila":
+        fuente, original = candidata, verificada
+        mensaje = f"Añadí los dos puntos que faltaban en la línea {error['linea']}. "
+    else:
+        mensaje = "La corrección propuesta no quedó verificada. Conservo el código original. "
+    original["verificacion_codigo"]["reparacion"] = {
+        "diagnostico": error["detalle"], "linea": error["linea"], "estado": estado}
+    original["respuesta"] = mensaje + original["respuesta"]
+    return fuente, original
+
+
 def pide_python_verificado(texto):
     inicio = r"^(?:aura )?(?:por favor )?(?:(?:puedes|podrias) )?"
     generar = r"(?:escribe|escribeme|escribir|generar?|crear?|implementar?|programar?|desarrollar?)\b"
@@ -78,6 +108,7 @@ def generar_python_verificado(cliente, modelo, mensajes):
                 "verificacion_codigo": {"estado": "sin_verificar", "ejecutado": False}}
 
     resultado = comprobar_compilacion(fuente)
+    fuente, resultado = recuperar_dos_puntos(fuente, resultado)
     # Mantén literales con acentos graves dentro del bloque de código.
     longitud = max((len(marca) for marca in re.findall(r"`+", fuente)), default=0)
     cerca = "`" * max(3, longitud + 1)
@@ -93,6 +124,6 @@ if __name__ == "__main__":
     try:
         compile(sys.stdin.buffer.read().decode("utf-8"), "<fragmento>", "exec")
     except SyntaxError as error:
-        print(json.dumps({"estado": "error_sintaxis", "linea": error.lineno, "detalle": error.msg}))
+        print(json.dumps({"estado": "error_sintaxis", "linea": error.lineno, "columna": error.offset, "detalle": error.msg}))
     else:
         print(json.dumps({"estado": "compila"}))

@@ -80,7 +80,7 @@ class ChatPrivado(unittest.TestCase):
         pedido = 'Escribe una función en Python que sume dos enteros y comprueba el código.'
         for codigo, fin, progreso, estado in (
                 ('def suma(a, b):\n    return a + b', 'stop', False, 'compila'),
-                ('def suma(a, b)\n    return a + b', 'stop', True, 'error_sintaxis'),
+                ('def suma(a, b):\n    return a +', 'stop', True, 'error_sintaxis'),
                 ('x = 1', 'length', False, 'sin_verificar')):
             with self.subTest(estado=estado):
                 mensaje = SimpleNamespace(tool_calls=[], refusal=None, content=json.dumps({
@@ -102,6 +102,27 @@ class ChatPrivado(unittest.TestCase):
                 else:
                     self.assertNotIn(codigo, dato['respuesta'])
                 modelo.assert_called_once()
+
+    def test_codigo_generado_recupera_dos_puntos(self):
+        pedido = 'Escribe un módulo Python y comprueba su sintaxis.'
+        for cuerpo, recuperado in [('    return x', True), ('    return x +', False)]:
+            with self.subTest(recuperado=recuperado):
+                fuente = 'def medir(\r\n    x\r\n) # medida\r\n' + cuerpo
+                mensaje = SimpleNamespace(refusal=None, content=json.dumps({'codigo': fuente}))
+                opcion = SimpleNamespace(message=mensaje, finish_reason='stop')
+                with patch.object(self.aura.ai_client.chat.completions, 'create',
+                                  return_value=SimpleNamespace(choices=[opcion])) as modelo, \
+                     patch.object(self.aura, 'guardar_memorias_automaticas'):
+                    dato = self.chat.post('/chat', headers=self.headers, json={'texto': pedido}).json()
+                modelo.assert_called_once()
+                evidencia = dato['verificacion_codigo']
+                self.assertFalse(evidencia['ejecutado'])
+                intento = evidencia['reparacion']
+                self.assertEqual(intento['linea'], 3)
+                self.assertEqual(intento['estado'], 'compila' if recuperado else 'error_sintaxis')
+                self.assertEqual(evidencia['estado'], 'compila' if recuperado else 'error_sintaxis')
+                esperado = fuente.replace(' # medida', ': # medida') if recuperado else fuente
+                self.assertIn(esperado, dato['respuesta'])
 
     def test_verificacion_python_con_evidencia(self):
         simulado = SimpleNamespace(tool_calls=[], content='Las ocho pruebas pasaron.')
