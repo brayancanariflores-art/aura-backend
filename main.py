@@ -80,6 +80,7 @@ if ai_client is None:
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, verificar_fragmento
+from espacio_chat import resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -3911,6 +3912,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     pregunta = peticion.texto.strip()
     if not pregunta:
         raise HTTPException(status_code=422, detail="El campo texto no puede estar vacio")
+    espacio = resolver_espacio(pregunta)
+    if espacio is not None:
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", espacio["respuesta"])
+        return espacio
     media = responder_promedio(pregunta)
     if media is not None:
         guardar_en_historial("user", pregunta)
@@ -4169,19 +4175,29 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             fuentes_consultadas = []
             if response_message.tool_calls:
                 messages.append(response_message.model_dump(exclude_none=True))
+                consultas = {}
                 for tool_call in response_message.tool_calls:
+                    result = "Herramienta no disponible."
                     if tool_call.function.name == "web_search":
                         try:
                             args = json.loads(tool_call.function.arguments)
-                            result = web_search(args.get("query", ""), ahora)
-                            resumen, separador, lista = result.rpartition(SECCION)
-                            if separador:
-                                fuentes_consultadas.extend(lista.splitlines())
-                                result = sin_citas(resumen)
-                        except (json.JSONDecodeError, TypeError, AttributeError):
-                            result = "Argumentos de busqueda no validos."
-                    else:
-                        result = "Herramienta no disponible."
+                            query = args.get("query") if isinstance(args, dict) else None
+                            if not isinstance(query, str) or not 1 <= len(query.strip()) <= 2000:
+                                raise ValueError("Consulta inválida")
+                            clave = " ".join(query.split())
+                            if clave in consultas:
+                                result = consultas[clave]
+                            elif len(consultas) >= 3:
+                                result = "Consulta pendiente: se alcanzó el límite de tres búsquedas por turno."
+                            else:
+                                result = web_search(query.strip(), ahora)
+                                resumen, separador, lista = result.rpartition(SECCION)
+                                if separador:
+                                    fuentes_consultadas.extend(lista.splitlines())
+                                    result = sin_citas(resumen)
+                                consultas[clave] = result
+                        except (ValueError, TypeError):
+                            result = "Argumentos de búsqueda no válidos."
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tool_call.id,
