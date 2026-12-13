@@ -1761,6 +1761,24 @@ def citar_objetivo_documental(archivo, lineas, patrones, solicitados):
     return None
 
 
+def pide_consulta_documental(texto):
+    """Reconoce el uso de un documento como fuente en una pregunta normalizada."""
+    nombre = r"(?:archivos?|documentos?|informes?|ficheros?)\b"
+    fuente = r"(?:(?:el|la|los|las|mi|mis|nuestro|nuestros|este|estos|ese|esos) )?" + nombre
+    if re.search(r"\b(?:segun|de acuerdo con|con base en) " + fuente, texto):
+        return True
+    if re.search(r"\b(?:que (?:dicen?|indican?|contienen?)|"
+                 r"(?:figura|aparece|consta|se menciona|se indica) en) " + fuente, texto):
+        return True
+    inicio = r"^(?:aura )?(?:por favor )?(?:(?:puedes|podrias) )?"
+    accion = r"(?:busca(?:r)?|consulta(?:r)?|revisa(?:r)?|leer?|localiza(?:r)?|cita(?:r)?|resume|resumir)"
+    pregunta = r"^(?:aura )?(?:que|cual|cuales|cuanto|cuantos|donde) "
+    return bool(re.search(inicio + accion + r" (?:en )?" + fuente, texto)
+                or re.search(inicio + accion + r" .+? (?:en|de|del) " + fuente, texto)
+                or re.search(pregunta + r".*?\b(?:en|del) " + fuente, texto)
+                or re.search(r"\ben (?:que|cual) " + nombre, texto))
+
+
 def buscar_documentos_locales(pregunta):
     carpeta = Path(DATA_DIR) / "documentos"
     if carpeta.is_symlink() or not carpeta.is_dir():
@@ -3971,14 +3989,13 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("assistant", cambio["respuesta"])
         return cambio
     directa = respuesta_inventario(pregunta)
-    consulta_documental = re.search(
-        r"\b(?:archivos?|documentos?|(?:segun|en|del) (?:el |los )?informes?)\b", normal_pregunta
-    )
+    consulta_documental = pide_consulta_documental(normal_pregunta)
     if directa is None and (consulta_documental or proyectos_mencionados(pregunta)):
         citas = buscar_documentos_locales(pregunta)
         if consulta_documental:
             directa = "\n".join(f"{nombre}, línea {numero}: {linea}" for _, nombre, numero, linea in citas)
-            directa = directa or "No encontré una coincidencia en los documentos locales de AURA."
+            directa = directa or ("No encontré una coincidencia en los documentos locales de AURA. "
+                                  "Pega el fragmento relevante o indica el nombre del archivo para localizarlo.")
     else:
         citas = []
     if directa:

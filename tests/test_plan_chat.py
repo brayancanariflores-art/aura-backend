@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 import uuid
 
@@ -74,6 +75,39 @@ class ChatPrivado(unittest.TestCase):
         cls.headers = {'Authorization': 'Bearer solo-pruebas'}
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
+
+    def test_intencion_documental_en_chat(self):
+        mensaje = SimpleNamespace(content='Solución simulada del ejercicio.', tool_calls=[])
+        salida = SimpleNamespace(choices=[SimpleNamespace(message=mensaje)])
+        with TemporaryDirectory() as carpeta, patch.object(self.aura, 'DATA_DIR', carpeta), \
+             patch.object(self.aura, 'buscar_documentos_locales', wraps=self.aura.buscar_documentos_locales) as buscar, \
+             patch.object(self.aura.ai_client.chat.completions, 'create', return_value=salida) as modelo, \
+             patch.object(self.aura, 'guardar_memorias_automaticas'), \
+             patch.object(self.aura, 'web_search') as web:
+            def preguntar(texto):
+                r = self.chat.post('/chat', headers=self.headers, json={'texto': texto})
+                self.assertEqual(r.status_code, 200)
+                return r.json()['respuesta']
+
+            for pedido in ('Escribe una función que lee un archivo CSV y calcula la media.',
+                           'Redacta un documento que explique por qué 3 + 4 es igual a 7.'):
+                with self.subTest(pedido=pedido):
+                    self.assertEqual(preguntar(pedido), mensaje.content)
+                    buscar.assert_not_called()
+                    self.assertEqual(modelo.call_args.kwargs['messages'][-1]['content'], pedido)
+            self.assertEqual(modelo.call_count, 2)
+            documentos = Path(carpeta) / 'documentos'
+            documentos.mkdir()
+            archivo = documentos / 'muestra.txt'
+            archivo.write_text('Referencia sintética\n\nLa cuota del lote es 12.\n', encoding='utf-8')
+            self.assertIn('muestra.txt, línea 3: La cuota del lote es 12.',
+                          preguntar('¿Qué cuota consta en mis archivos?'))
+            buscar.assert_called_once()
+            archivo.unlink()
+            self.assertIn('fragmento', preguntar('Busca la cuota en mis archivos.'))
+            self.assertEqual(buscar.call_count, 2)
+            self.assertEqual(modelo.call_count, 2)
+            web.assert_not_called()
 
     def test_auditor_incompleto_permite_reintentar_el_mismo_ciclo(self):
         with TemporaryDirectory() as carpeta, patch.object(
