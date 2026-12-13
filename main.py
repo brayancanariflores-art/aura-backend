@@ -78,7 +78,7 @@ if ai_client is None:
     logger.warning("OPENAI_API_KEY no esta configurada")
 
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
-from verificacion_codigo import verificar_fragmento
+from verificacion_codigo import generar_python_verificado, pide_python_verificado, verificar_fragmento
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -4145,6 +4145,13 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 "omite esa oferta y sus sinónimos en este turno. Responde a lo nuevo que te acaban "
                 "de decir. Si te piden redactar o citar una frase concreta, respeta ese pedido."})
         messages.append({"role": "user", "content": pregunta})
+
+        if pide_python_verificado(normal_pregunta):
+            resultado = generar_python_verificado(ai_client, MODEL, messages)
+            guardar_en_historial("user", pregunta)
+            guardar_en_historial("assistant", resultado["respuesta"])
+            guardar_memorias_automaticas(pregunta)
+            return resultado
 
         def finalizar_turno(response_message):
             fuentes_consultadas = []
