@@ -290,6 +290,26 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(enviar('Retomar espacio de trabajo').json(), resultado)
             self.assertEqual([c.args[0] for c in revisar.call_args_list], ['latex'])
 
+    def test_corregir_solo_un_bloque_conserva_criterios_y_evidencia(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        def enviar(texto, proyecto='Proyecto Centinela'):
+            return self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'espacio_proyecto': proyecto})
+        inicial = enviar('Espacio de trabajo\n```python\nx=1\n```\n```csv\nA,B\n1,2\n```\n'
+                         '```criterios-tabla\n{"filas":2}\n```').json()
+        base = inicial['revision_espacio']['id']
+        texto = f'Corregir bloque 2 de {base}\nA,B\n1,2\n2,3'
+        with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as herramienta:
+            self.assertEqual(enviar(texto, 'Estrella Azul').status_code, 409)
+            corregido = enviar(texto).json()
+            self.assertEqual(corregido['espacio'][0], inicial['espacio'][0])
+            self.assertEqual(corregido['espacio'][1]['estado'], 'criterios_cumplidos')
+            self.assertEqual(enviar(texto).json(), corregido)
+            self.assertEqual(enviar(texto + '\n9,8').status_code, 409)
+            self.assertEqual(enviar('Retomar espacio de trabajo').json(), corregido)
+            herramienta.assert_called_once_with('csv', 'A,B\n1,2\n2,3', {'filas':2})
+
     def test_criterios_de_tabla_por_chat_y_evidencia_guardada(self):
         carpeta = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
