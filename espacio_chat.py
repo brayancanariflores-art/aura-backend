@@ -2,6 +2,7 @@
 import csv
 import io
 import json
+import logging
 import re
 import sqlite3
 import uuid
@@ -237,15 +238,39 @@ def resolver_espacio(pregunta):
     return respuesta_bloques([revisar_bloque(*bloque) for bloque in plan])
 
 
+def hay_recuperaciones(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recuperaciones'").fetchone()
+
+
+def recuperar_espacios(ruta):
+    if not ruta.is_file():
+        return
+    with closing(sqlite3.connect(ruta.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        if not hay_recuperaciones(db):
+            return
+        pendientes = db.execute('SELECT proyecto,mision,envio FROM recuperaciones').fetchall()
+    for proyecto, mision, envio in pendientes:
+        try:
+            espacio_persistente(ruta, proyecto, mision, None, None, origen=envio, automatica=True)
+        except ConflictoDeEnvio:
+            continue
+        except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, OSError):
+            logging.getLogger(__name__).warning('No se pudo recuperar una revisión local pendiente.')
+
+
 def estado_del_espacio(ruta, proyecto, mision=''):
     """Instantánea de la última revisión del ámbito, sin reanudar ni transmitir contenido."""
     if not ruta.is_file():
         return {}
     try:
         with closing(sqlite3.connect(ruta.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+            db.execute("BEGIN")
             fila = db.execute("""SELECT json_array_length(plan), resultados, envio FROM revisiones
                 WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
                 (proyecto, mision)).fetchone()
+            autorizada = fila and hay_recuperaciones(db) and db.execute(
+                'SELECT 1 FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
+                (proyecto, mision, fila[2])).fetchone()
         if fila is None:
             return {}
         total, datos, envio = fila
@@ -282,6 +307,9 @@ def estado_del_espacio(ruta, proyecto, mision=''):
         if len(resultados) < total:
             bloque = len(resultados) + 1
             decision = {'accion': 'retomar', 'bloque': bloque}
+            if autorizada:
+                decision['recuperacion_automatica'] = True
+                pasos.append('Recuperación de esta revisión autorizada al reiniciar el servidor.')
             pasos.append(f'Siguiente paso: continuar desde el bloque {bloque} con las herramientas locales.')
         elif corregir:
             bloque = corregir[0]
@@ -329,7 +357,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
     return respuesta_revision(resultados, destino, mision)
 
 
-def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, origen=None):
+def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, origen=None, automatica=False, retirar=False):
     # Un registro inmutable identifica el plan. Cada resultado se confirma por separado.
     with closing(sqlite3.connect(ruta, timeout=20)) as db:
         with db:
@@ -337,6 +365,8 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                 proyecto TEXT NOT NULL, mision TEXT NOT NULL, envio TEXT NOT NULL,
                 plan TEXT NOT NULL, resultados TEXT NOT NULL DEFAULT '[]',
                 UNIQUE(proyecto, mision, envio))""")
+            db.execute('''CREATE TABLE IF NOT EXISTS recuperaciones (
+                proyecto TEXT NOT NULL, mision TEXT NOT NULL, envio TEXT NOT NULL, PRIMARY KEY(proyecto,mision))''')
             db.execute('BEGIN IMMEDIATE')
             if correccion:
                 return corregir_bloque(db, proyecto, mision, *correccion)
@@ -349,6 +379,10 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                 if fila is None:
                     return {'respuesta': 'Todavía no hay una revisión guardada en este espacio.'}
                 revision, guardado, envio = fila
+                if retirar:
+                    db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
+                               (proyecto, mision, envio))
+                    return {'respuesta': 'Recuperación automática desactivada para esta revisión.'}
                 plan = json.loads(guardado)
             else:
                 datos = json.dumps(plan, ensure_ascii=False)
@@ -357,8 +391,12 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                         WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
                         (proyecto, mision)).fetchone()
                     envio = anterior[0] if anterior and anterior[1] == datos else str(uuid.uuid4())
-                db.execute("""INSERT INTO revisiones(proyecto,mision,envio,plan) VALUES(?,?,?,?)
-                           ON CONFLICT(proyecto,mision,envio) DO NOTHING""", (proyecto,mision,envio,datos))
+                insertada = db.execute("""INSERT INTO revisiones(proyecto,mision,envio,plan) VALUES(?,?,?,?)
+                           ON CONFLICT(proyecto,mision,envio) DO NOTHING""", (proyecto,mision,envio,datos)).rowcount
+                if insertada:
+                    db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=?', (proyecto, mision))
+                    if automatica:
+                        db.execute('INSERT INTO recuperaciones VALUES(?,?,?)', (proyecto, mision, envio))
                 revision, guardado = db.execute("""SELECT rowid,plan FROM revisiones
                     WHERE proyecto=? AND mision=? AND envio=?""", (proyecto,mision,envio)).fetchone()
                 if guardado != datos:
@@ -375,6 +413,12 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                                                     (revision,)).fetchone()[0])
                 if len(resultados) == len(plan):
                     return respuesta_revision(resultados, str(envio), mision)
+                if automatica and not db.execute('SELECT 1 FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
+                                                 (proyecto, mision, envio)).fetchone():
+                    raise ConflictoDeEnvio('La recuperación automática de esta revisión ya no está autorizada.')
                 resultados.append(revisar_bloque(*plan[len(resultados)]))
                 db.execute('UPDATE revisiones SET resultados=? WHERE rowid=?',
                            (json.dumps(resultados, ensure_ascii=False), revision))
+                if len(resultados) == len(plan):
+                    db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
+                               (proyecto, mision, envio))

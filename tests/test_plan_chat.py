@@ -162,6 +162,21 @@ class ChatPrivado(unittest.TestCase):
                     self.assertNotIn(codigo, dato['respuesta'])
                 modelo.assert_called_once()
 
+    def test_segunda_ronda_solicitada_con_diagnostico_del_compilador(self):
+        def respuesta(codigo):
+            mensaje = SimpleNamespace(refusal=None, content=json.dumps({'codigo': codigo}))
+            return SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason='stop')])
+        with patch.object(self.aura.ai_client.chat.completions, 'create',
+                          side_effect=[respuesta('x ='), respuesta('x = 1')]) as modelo, \
+             patch.object(self.aura, 'guardar_memorias_automaticas'):
+            dato = self.chat.post('/chat', headers=self.headers, json={
+                'texto': 'Escribe un módulo Python, verifica su sintaxis y corrígelo si falla.'}).json()
+        self.assertEqual(modelo.call_count, 2)
+        evidencia = dato['verificacion_codigo']
+        self.assertEqual(evidencia['reparacion_adaptativa']['diagnostico_original']['linea'], 1)
+        self.assertEqual(evidencia['estado'], 'compila')
+        self.assertFalse(evidencia['ejecutado'])
+
     def test_codigo_generado_recupera_dos_puntos(self):
         pedido = 'Escribe un módulo Python y comprueba su sintaxis.'
         for cuerpo, recuperado in [('    return x', True), ('    return x +', False)]:
@@ -260,6 +275,41 @@ class ChatPrivado(unittest.TestCase):
                 self.assertIn('pendiente', evidencia)
                 self.assertNotIn('Privado', evidencia)
                 self.assertNotIn('Fórmula presentada', evidencia)
+
+    def test_recuperacion_automatica_solo_de_revisiones_autorizadas_y_vigentes(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        ruta = Path(carpeta) / 'espacios.sqlite3'
+        def enviar(texto, proyecto='Proyecto Centinela', **campos):
+            return self.chat.post('/chat', headers=self.headers, json=dict(texto=texto, espacio_proyecto=proyecto, **campos))
+        revisar = espacio_chat.revisar_bloque
+        def interrumpir(formato, fuente):
+            if formato == 'latex':
+                raise InterruptedError()
+            return revisar(formato, fuente)
+        def iniciar(proyecto, recuperar, formula):
+            with patch.object(espacio_chat, 'revisar_bloque', side_effect=interrumpir):
+                with self.assertRaises(InterruptedError):
+                    enviar('Espacio de trabajo\n```csv\nA,B\n1,2\n```\n```latex\n'+formula+'\n```', proyecto,
+                           espacio_envio=str(uuid.uuid4()), espacio_recuperacion=recuperar)
+            return enviar('Estado del espacio de trabajo', proyecto).json()['revision_espacio']
+        espacio_chat.recuperar_espacios(ruta)
+        self.assertFalse(ruta.exists())
+        pendiente = iniciar('Proyecto Centinela', True, 'a')
+        self.assertTrue(pendiente['recuperacion_automatica'])
+        iniciar('Estrella Azul', True, 'b')
+        iniciar('Estrella Azul', False, 'c')
+        with patch.object(espacio_chat, 'revisar_bloque', wraps=revisar) as lector:
+            espacio_chat.recuperar_espacios(ruta)
+            espacio_chat.recuperar_espacios(ruta)
+            lector.assert_called_once_with('latex', 'a\n')
+        self.assertEqual(enviar('Estado del espacio de trabajo', 'Estrella Azul').json()['revision_espacio']['bloque'], 2)
+        pendiente = iniciar('Proyecto Centinela', True, 'd')
+        self.assertEqual(enviar('Desactivar recuperación '+pendiente['id']).status_code, 200)
+        with patch.object(espacio_chat, 'revisar_bloque', side_effect=AssertionError('Retirada')):
+            espacio_chat.recuperar_espacios(ruta)
+        self.assertNotIn('recuperacion_automatica', enviar('Estado del espacio de trabajo').json()['revision_espacio'])
 
     def test_decision_de_continuidad_vinculada_a_la_revision(self):
         import espacio_chat
