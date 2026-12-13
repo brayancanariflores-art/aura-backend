@@ -80,7 +80,7 @@ if ai_client is None:
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, verificar_fragmento
-from espacio_chat import resolver_espacio
+from espacio_chat import ConflictoDeEnvio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -2324,6 +2324,9 @@ def comando_tareas(pregunta):
 
 
 class PeticionChat(BaseModel):
+    espacio_proyecto: str | None = Field(default=None, min_length=2, max_length=100)
+    espacio_mision: str | None = Field(default=None, min_length=1, max_length=100)
+    espacio_envio: uuid.UUID | None = None
     progresivo: bool = False
     texto: str = Field(min_length=1, max_length=10000)
     zona_horaria: str | None = Field(default=None, max_length=100)
@@ -3912,6 +3915,32 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     pregunta = peticion.texto.strip()
     if not pregunta:
         raise HTTPException(status_code=422, detail="El campo texto no puede estar vacio")
+    cabecera, salto, cuerpo = pregunta.partition("\n")
+    orden = re.fullmatch(r"(Retomar espacio de trabajo|Espacio de trabajo) de (.{2,100})",
+                         cabecera, re.IGNORECASE)
+    nombre = peticion.espacio_proyecto
+    if orden:
+        if nombre and normalizar_recuerdo(nombre) != normalizar_recuerdo(orden[2]):
+            raise HTTPException(422, "Los proyectos indicados son distintos")
+        nombre = orden[2]
+        pregunta = orden[1] + salto + cuerpo
+    retomar = pregunta.casefold() == 'retomar espacio de trabajo'
+    if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar:
+        proyecto = proyecto_validado(nombre) if nombre else None
+        if not proyecto:
+            raise HTTPException(422, "Indica un proyecto registrado para guardar o retomar su espacio")
+        mision = peticion.espacio_mision or ''
+        if mision and cargar_mision_agente(mision)['proyecto'] != proyecto:
+            raise HTTPException(404, "Mision no encontrada")
+        plan = None if retomar else plan_espacio(pregunta)
+        if not retomar and not isinstance(plan, list):
+            raise HTTPException(422, (plan or {}).get('respuesta', 'Indica los bloques que quieres revisar'))
+        try:
+            resultado = espacio_persistente(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision,
+                                            str(peticion.espacio_envio) if peticion.espacio_envio else None, plan)
+        except ConflictoDeEnvio as error:
+            raise HTTPException(409, str(error)) from error
+        return {**resultado, 'espacio_proyecto': proyecto}
     espacio = resolver_espacio(pregunta)
     if espacio is not None:
         guardar_en_historial("user", pregunta)
