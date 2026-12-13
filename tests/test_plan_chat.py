@@ -101,6 +101,26 @@ class ChatPrivado(unittest.TestCase):
                 promedio([10, 'ausente', 20])
             modelo.assert_not_called()
 
+    def test_promedio_personalizado_con_pruebas(self):
+        import subprocess
+        import sys
+        pedido = ('Escribe una función en Python llamada media_lote que calcule el promedio '
+                  'de una lista y añade pruebas unitarias.')
+        with patch.object(self.aura.ai_client.chat.completions, 'create',
+                          side_effect=AssertionError('Este caso admite una implementación local')):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': pedido, 'progresivo': True})
+        self.assertEqual(r.status_code, 200)
+        modulo = r.json()['respuesta'].split('```python\n')[1].split('```')[0]
+        self.assertIn('def media_lote(valores):', modulo)
+        with TemporaryDirectory() as carpeta:
+            archivo = Path(carpeta) / 'ejemplo.py'
+            archivo.write_text(modulo, encoding='utf-8')
+            prueba = subprocess.run([sys.executable, '-I', '-m', 'doctest', '-v', str(archivo)],
+                                    capture_output=True, text=True, timeout=5)
+        self.assertEqual(prueba.returncode, 0, prueba.stdout + prueba.stderr)
+        self.assertIn('3 passed and 0 failed', prueba.stdout)
+        self.assertIn('posición 2', prueba.stdout)
+
     def test_codigo_generado_con_evidencia(self):
         pedido = 'Escribe una función en Python que sume dos enteros y comprueba el código.'
         for codigo, fin, progreso, estado in (
