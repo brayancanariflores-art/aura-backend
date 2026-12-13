@@ -3971,16 +3971,20 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("assistant", cambio["respuesta"])
         return cambio
     directa = respuesta_inventario(pregunta)
-    consulta_documental = re.search(
-        r"\b(?:archivos?|documentos?|(?:segun|en|del) (?:el |los )?informes?)\b", normal_pregunta
-    )
+    # Mencionar documentos como requisito de un proyecto no es pedir buscarlos.
+    consulta_documental = bool(re.search(
+        r"\b(?:busca|consulta|revisa|lee|encuentra|localiza|resume|segun)\b.{0,100}"
+        r"\b(?:archivos?|documentos?|informes?)\b.{0,60}\b(?:locales?|guardados?|registrados?|de aura)\b",
+        normal_pregunta
+    ))
+    citas = []
     if directa is None and (consulta_documental or proyectos_mencionados(pregunta)):
-        citas = buscar_documentos_locales(pregunta)
-        if consulta_documental:
-            directa = "\n".join(f"{nombre}, línea {numero}: {linea}" for _, nombre, numero, linea in citas)
-            directa = directa or "No encontré una coincidencia en los documentos locales de AURA."
-    else:
-        citas = []
+        try:
+            citas = buscar_documentos_locales(pregunta)
+        except (OSError, ValueError):
+            citas = []
+        # Los extractos son contexto, no sustituyen una respuesta razonada.
+        # Una busqueda vacia tampoco bloquea el flujo general.
     if directa:
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", directa)
@@ -4071,7 +4075,16 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     "No afirmes que una memoria se actualizo sin confirmacion del servidor. "
                     "Para noticias, información de hoy o enlaces actuales utiliza web_search; "
                     "nunca inventes resultados ni afirmes haber navegado si no se usó la herramienta. "
-                    "Responde directamente. Omite citas, enlaces y avisos sobre las fuentes salvo petición explícita."
+                    "Para solicitudes complejas, identifica todos los entregables y restricciones. "
+                    "En matematicas demuestra el resultado, verifica unidades, dependencias y casos limite. "
+                    "En programacion entrega codigo completo, validacion de entradas y casos de prueba. "
+                    "Distingue pruebas propuestas de ejecuciones confirmadas por herramientas. "
+                    "No afirmes haber creado archivos, ejecutado codigo, corregido errores o consultado fuentes "
+                    "sin evidencia de una herramienta realmente utilizada en este turno. "
+                    "Si una herramienta falla, explica el limite y completa lo que puedas sin inventar datos. "
+                    "Distingue hechos, estimaciones y supuestos; revisa contradicciones antes de responder. "
+                    "Usa Markdown legible, tablas y bloques de codigo cuando sean utiles. "
+                    "Responde directamente. Incluye fuentes cuando sean necesarias para verificar la investigacion."
                 ),
             }
         ]
