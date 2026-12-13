@@ -363,12 +363,16 @@ class ChatPrivado(unittest.TestCase):
                     self.assertEqual(propuesta['tareas_ya_completadas'], [])
                     self.assertEqual(propuesta['calidad_evidencia'], 'requiere_revision_de_evidencia')
                     self.assertEqual(propuesta['verificacion_sqlite'][0]['veredicto'], 'registro_no_disponible')
+                    preparacion = self.aura.evaluar_preparacion_propuesta(propuesta)
+                    self.assertEqual(preparacion['motivos'], ['estado_registrado_no_reconocido'])
+                    self.assertFalse(preparacion['autoriza_ejecucion'])
             with sqlite3.connect(self.aura.TASK_DB) as db:
                 db.execute('UPDATE tareas SET estado=? WHERE id=?', ('sin clasificar', tid))
             motor.recuperar()
             bloqueada = motor.obtener('simulada')
             self.assertEqual((bloqueada['estado'], bloqueada['siguiente']), ('bloqueada', 0))
             self.assertEqual(bloqueada['evidencias'][0]['veredicto'], 'registro_no_disponible')
+            self.assertEqual(bloqueada['evidencias'][0]['motivo'], 'estado_registrado_no_reconocido')
             with sqlite3.connect(self.aura.TASK_DB) as db:
                 db.execute('UPDATE tareas SET estado=? WHERE id=?', ('pendiente', tid))
             motor.control('simulada', 'reanudar', bloqueada['revision'])

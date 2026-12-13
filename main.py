@@ -3008,10 +3008,12 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
         tarea_id = afirmacion["tarea_id"]
         estado_afirmado = afirmacion["estado_afirmado"]
         registro = reales.get(tarea_id)
+        motivo = None
         if registro is None:
             veredicto = "sin_registro_en_proyecto"
         elif registro["estado"] not in ("pendiente", "completada"):
             veredicto = "registro_no_disponible"
+            motivo = "estado_registrado_no_reconocido"
             registro = None
         elif registro["estado"] == estado_afirmado:
             veredicto = "verificada"
@@ -3023,6 +3025,7 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
             "estado_afirmado": estado_afirmado,
             "veredicto": veredicto,
             "evidencia_sqlite": registro,
+            **({"motivo": motivo} if motivo else {}),
         })
     return resultados
 
@@ -3357,6 +3360,9 @@ def evaluar_preparacion_propuesta(propuesta):
         estado, motivos = "bloqueada", ["referencia_a_tarea_completada"]
     elif propuesta.get("referencias_descartadas") or propuesta.get("tareas_sin_registro"):
         estado, motivos = "bloqueada", ["referencia_no_verificada"]
+    elif any(v.get("motivo") == "estado_registrado_no_reconocido"
+             for v in propuesta.get("verificacion_sqlite", [])):
+        estado, motivos = "requiere_evidencia", ["estado_registrado_no_reconocido"]
     elif calidad != "referencias_de_tareas_verificadas":
         estado, motivos = "requiere_evidencia", ["sin_referencias_a_tareas_pendientes"]
     elif not str(propuesta.get("accion_propuesta", "")).strip():
