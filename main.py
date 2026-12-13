@@ -3010,7 +3010,7 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
         registro = reales.get(tarea_id)
         if registro is None:
             veredicto = "sin_registro_en_proyecto"
-        elif not isinstance(registro["estado"], str):
+        elif registro["estado"] not in ("pendiente", "completada"):
             veredicto = "registro_no_disponible"
             registro = None
         elif registro["estado"] == estado_afirmado:
@@ -3094,7 +3094,7 @@ def auditar_plan_cognitivo(proyecto, tareas, propuestas, max_propuestas):
         # No dar por probado el motivo o la prioridad solo porque exista la tarea.
         if not ids_validos:
             calidad = "sin_evidencia_de_tareas"
-        elif completadas or faltantes or ids_invalidos:
+        elif len(pendientes) != len(ids_validos) or ids_invalidos:
             calidad = "requiere_revision_de_evidencia"
         else:
             calidad = "referencias_de_tareas_verificadas"
