@@ -164,7 +164,11 @@ def generar_python_verificado(cliente, modelo, mensajes):
 
     resultado = comprobar_compilacion(fuente)
     fuente, resultado = recuperar_dos_puntos(fuente, resultado)
-    if resultado["verificacion_codigo"].get("estado") == "error_sintaxis":
+    # Una generación con comprobación tiene presupuesto de una llamada. Una
+    # segunda ronda solo corresponde a una petición explícita de reparación.
+    pedido = mensajes[-1].get("content", "") if mensajes and mensajes[-1].get("role") == "user" else ""
+    solicita_reparacion = re.search(r"\by (?:rep[aá]ra|corr[ií]ge)(?:lo|la)? (?:si falla|si hay errores)[.!]?\s*\Z", pedido, re.I)
+    if solicita_reparacion and resultado["verificacion_codigo"].get("estado") == "error_sintaxis":
         fuente, resultado = reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado)
     return adjuntar_modulo(fuente, resultado)
 

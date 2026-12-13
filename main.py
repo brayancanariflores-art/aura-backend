@@ -43,7 +43,8 @@ logger = logging.getLogger("aura")
 
 @asynccontextmanager
 async def vida_aplicacion(app):
-    recuperacion = asyncio.create_task(asyncio.to_thread(ejecuciones.recuperar))
+    recuperacion = asyncio.gather(asyncio.to_thread(ejecuciones.recuperar),
+                                  asyncio.to_thread(recuperar_espacios, Path(DATA_DIR) / 'espacios.sqlite3'))
     try:
         yield
     finally:
@@ -80,7 +81,7 @@ if ai_client is None:
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
-from espacio_chat import ConflictoDeEnvio, estado_del_espacio, evidencia_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
+from espacio_chat import ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, evidencia_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -2327,6 +2328,7 @@ class PeticionChat(BaseModel):
     espacio_proyecto: str | None = Field(default=None, min_length=2, max_length=100)
     espacio_mision: str | None = Field(default=None, min_length=1, max_length=100)
     espacio_envio: uuid.UUID | None = None
+    espacio_recuperacion: bool = Field(default=False, strict=True)
     progresivo: bool = False
     texto: str = Field(min_length=1, max_length=10000)
     zona_horaria: str | None = Field(default=None, max_length=100)
@@ -3924,19 +3926,21 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             raise HTTPException(422, "Los proyectos indicados son distintos")
         nombre = orden[2]
         pregunta = orden[1] + salto + cuerpo
-    referencia = re.fullmatch(r'Retomar revisión ((?:r-)?[a-f0-9-]{36})', pregunta, re.I)
+    referencia = re.fullmatch(r'(Retomar revisión|Desactivar recuperación) ((?:r-)?[a-f0-9-]{36})', pregunta, re.I)
     retomar = bool(referencia) or pregunta.casefold() == 'retomar espacio de trabajo'
     consultar = pregunta.casefold() == 'estado del espacio de trabajo'
     planificar = pregunta.casefold() == 'plan revisado del espacio de trabajo'
     orden_correccion, _, fuente = pregunta.partition('\n')
     bloque = re.fullmatch(r'Corregir bloque ([1-4]) de (r-)?([0-9a-fA-F-]{36})', orden_correccion, re.I)
-    if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar or consultar or planificar or bloque:
+    if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar or consultar or planificar or bloque or peticion.espacio_recuperacion:
         proyecto = proyecto_validado(nombre) if nombre else None
         if not proyecto:
             raise HTTPException(422, "Indica un proyecto registrado para guardar o retomar su espacio")
         mision = peticion.espacio_mision or ''
         if mision and cargar_mision_agente(mision)['proyecto'] != proyecto:
             raise HTTPException(404, "Mision no encontrada")
+        if peticion.espacio_recuperacion and (not peticion.espacio_envio or retomar or consultar or planificar or bloque):
+            raise HTTPException(422, 'Autoriza la recuperación al enviar una revisión identificada.')
         if consultar or planificar:
             estado = estado_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision)
             if planificar:
@@ -3959,7 +3963,9 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         try:
             resultado = espacio_persistente(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision,
                                             str(peticion.espacio_envio) if peticion.espacio_envio else None, plan, correccion,
-                                            origen=referencia[1].lower() if referencia else None)
+                                            origen=referencia[2].lower() if referencia else None,
+                                            automatica=peticion.espacio_recuperacion,
+                                            retirar=bool(referencia and referencia[1].casefold() == "desactivar recuperación"))
         except ConflictoDeEnvio as error:
             raise HTTPException(409, str(error)) from error
         return {**resultado, 'espacio_proyecto': proyecto}
