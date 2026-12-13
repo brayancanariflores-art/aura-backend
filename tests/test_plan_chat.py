@@ -290,6 +290,33 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(enviar('Retomar espacio de trabajo').json(), resultado)
             self.assertEqual([c.args[0] for c in revisar.call_args_list], ['latex'])
 
+    def test_criterios_de_tabla_por_chat_y_evidencia_guardada(self):
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        modelo = self.enterContext(patch.object(self.aura.ai_client.chat.completions, 'create'))
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers,
+                                  json={'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+
+        csv = 'Espacio de trabajo\n```csv\nSerie,Serie\nA,B\n```'
+        reglas = '\n```criterios-tabla\n{"columnas":["Serie","Zona"],"filas":2}\n```'
+        fallo = enviar(csv + reglas).json()['espacio'][0]
+        self.assertEqual(fallo['estado'], 'criterios_incumplidos')
+        self.assertEqual(fallo['comprobaciones'], {'columnas': False, 'filas': False})
+        self.assertIn('Columnas ausentes: Zona', fallo['detalle'])
+        self.assertIn('Cabeceras repetidas: Serie', fallo['detalle'])
+        self.assertEqual(enviar('Retomar espacio de trabajo').json()['espacio'], [fallo])
+        estado = enviar('Estado del espacio de trabajo').json()['respuesta']
+        self.assertIn('Columnas obligatorias: requiere corrección', estado)
+        self.assertNotIn('Serie', estado)
+        self.assertEqual(enviar(csv + reglas.replace('"filas":2', '"filas":true')).status_code, 422)
+        corregida = 'Espacio de trabajo\n```\n[{"Serie":"A","Zona":"N"},{"Serie":"B","Zona":"S"}]\n```'
+        tabla = enviar(corregida + reglas).json()['espacio'][0]
+        self.assertEqual(tabla['estado'], 'criterios_cumplidos')
+        self.assertEqual(tabla['herramienta'], 'json')
+        self.assertIn('Cantidad de filas: cumple', enviar('Estado del espacio de trabajo').json()['respuesta'])
+        modelo.assert_not_called()
+
     def test_espacio_revisa_bloques_con_herramientas_locales(self):
         texto = ("Espacio de trabajo\n```csv\nSerie;Valor\nA;2\nB;5\n```\n"
                  "```python\nprint(\n```\n```latex\nx^2\n```")
