@@ -78,6 +78,7 @@ if ai_client is None:
     logger.warning("OPENAI_API_KEY no esta configurada")
 
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
+from verificacion_codigo import verificar_fragmento
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -3903,6 +3904,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     pregunta = peticion.texto.strip()
     if not pregunta:
         raise HTTPException(status_code=422, detail="El campo texto no puede estar vacio")
+    verificacion = verificar_fragmento(pregunta)
+    if verificacion is not None:
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", verificacion["respuesta"])
+        return verificacion
     ahora = hora_del_chat(peticion.zona_horaria)
     normal_pregunta = normalizar_recuerdo(pregunta)
     calendario = respuesta_calendario(normal_pregunta, ahora)
