@@ -237,20 +237,20 @@ def resolver_espacio(pregunta):
     return respuesta_bloques([revisar_bloque(*bloque) for bloque in plan])
 
 
-def evidencia_del_espacio(ruta, proyecto, mision=''):
+def estado_del_espacio(ruta, proyecto, mision=''):
     """Instantánea de la última revisión del ámbito, sin reanudar ni transmitir contenido."""
     if not ruta.is_file():
-        return None
+        return {}
     try:
         with closing(sqlite3.connect(ruta.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
-            fila = db.execute("""SELECT json_array_length(plan), resultados FROM revisiones
+            fila = db.execute("""SELECT json_array_length(plan), resultados, envio FROM revisiones
                 WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
                 (proyecto, mision)).fetchone()
         if fila is None:
-            return None
-        total, datos = fila
+            return {}
+        total, datos, envio = fila
         resultados = json.loads(datos)
-        if not isinstance(resultados, list) or not 0 <= len(resultados) <= total <= 4:
+        if not isinstance(resultados, list) or not 1 <= total <= 4 or len(resultados) > total:
             raise ValueError('Registro incompleto')
         descripciones = {
             ('tabla', 'estructura_comprobada'): 'Se comprobó la estructura de la tabla.',
@@ -259,11 +259,14 @@ def evidencia_del_espacio(ruta, proyecto, mision=''):
             ('formula', 'presentada'): 'Fórmula presentada. Su validez matemática queda por comprobar.',
         }
         pasos = []
+        corregir = []
         for indice in range(total):
             if indice >= len(resultados):
                 detalle = 'Comprobación pendiente. Retoma la revisión para continuar.'
             else:
                 r = resultados[indice]
+                if r['estado'] in ('criterios_incumplidos', 'requiere_revision', 'error_sintaxis'):
+                    corregir.append(indice + 1)
                 detalle = descripciones.get((r['tipo'], r['estado']),
                     'Sin comprobación concluyente. Revisa el diagnóstico del bloque.')
                 if r['tipo'] == 'tabla' and r['estado'] in ('criterios_cumplidos', 'criterios_incumplidos'):
@@ -272,10 +275,27 @@ def evidencia_del_espacio(ruta, proyecto, mision=''):
                     detalle = ' '.join(f"{nombre}: {'cumple' if cumple else 'requiere corrección'}."
                                        for clave, nombre in etiquetas.items()
                                        if isinstance(cumple := r['comprobaciones'].get(clave), bool))
+                if r.get('intentos_previos') and r.get('herramienta') in HERRAMIENTAS:
+                    detalle += f" La herramienta {r['herramienta']} obtuvo el resultado tras cambiar de lector."
             pasos.append(f'Bloque {indice + 1}: {detalle}')
-        return '\n'.join(pasos)
-    except (sqlite3.Error, ValueError, KeyError, TypeError):
-        return 'La evidencia guardada no está disponible para esta revisión.'
+        decision = {}
+        if len(resultados) < total:
+            bloque = len(resultados) + 1
+            decision = {'accion': 'retomar', 'bloque': bloque}
+            pasos.append(f'Siguiente paso: continuar desde el bloque {bloque} con las herramientas locales.')
+        elif corregir:
+            bloque = corregir[0]
+            decision = {'accion': 'corregir', 'bloque': bloque}
+            pasos.append(f'Siguiente paso: aportar contenido corregido para el bloque {bloque} y comprobarlo de nuevo.')
+        else:
+            pasos.append('La revisión local terminó. El alcance de cada comprobación figura arriba.')
+        return {'respuesta': '\n'.join(pasos), 'revision_espacio': {'id': envio, 'mision': mision, **decision}}
+    except (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError):
+        return {'respuesta': 'La evidencia guardada no está disponible para esta revisión.'}
+
+
+def evidencia_del_espacio(ruta, proyecto, mision=''):
+    return estado_del_espacio(ruta, proyecto, mision).get('respuesta')
 
 
 class ConflictoDeEnvio(ValueError):
@@ -309,7 +329,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
     return respuesta_revision(resultados, destino, mision)
 
 
-def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None):
+def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, origen=None):
     # Un registro inmutable identifica el plan. Cada resultado se confirma por separado.
     with closing(sqlite3.connect(ruta, timeout=20)) as db:
         with db:
@@ -324,6 +344,8 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None):
                 fila = db.execute("""SELECT rowid, plan, envio FROM revisiones
                     WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
                     (proyecto, mision)).fetchone()
+                if origen and (fila is None or fila[2] != origen):
+                    raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
                 if fila is None:
                     return {'respuesta': 'Todavía no hay una revisión guardada en este espacio.'}
                 revision, guardado, envio = fila
@@ -346,6 +368,9 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None):
                 # Los lectores concurrentes pueden consultar, pero solo un trabajador
                 # verifica el siguiente bloque. Las herramientas aquí son locales y acotadas.
                 db.execute('BEGIN IMMEDIATE')
+                if origen and db.execute('SELECT max(rowid) FROM revisiones WHERE proyecto=? AND mision=?',
+                                         (proyecto, mision)).fetchone()[0] != revision:
+                    raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
                 resultados = json.loads(db.execute('SELECT resultados FROM revisiones WHERE rowid=?',
                                                     (revision,)).fetchone()[0])
                 if len(resultados) == len(plan):

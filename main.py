@@ -80,7 +80,7 @@ if ai_client is None:
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
-from espacio_chat import ConflictoDeEnvio, evidencia_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
+from espacio_chat import ConflictoDeEnvio, estado_del_espacio, evidencia_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -3924,7 +3924,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             raise HTTPException(422, "Los proyectos indicados son distintos")
         nombre = orden[2]
         pregunta = orden[1] + salto + cuerpo
-    retomar = pregunta.casefold() == 'retomar espacio de trabajo'
+    referencia = re.fullmatch(r'Retomar revisión ((?:r-)?[a-f0-9-]{36})', pregunta, re.I)
+    retomar = bool(referencia) or pregunta.casefold() == 'retomar espacio de trabajo'
     consultar = pregunta.casefold() == 'estado del espacio de trabajo'
     planificar = pregunta.casefold() == 'plan revisado del espacio de trabajo'
     orden_correccion, _, fuente = pregunta.partition('\n')
@@ -3937,12 +3938,12 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         if mision and cargar_mision_agente(mision)['proyecto'] != proyecto:
             raise HTTPException(404, "Mision no encontrada")
         if consultar or planificar:
+            estado = estado_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision)
             if planificar:
-                respuesta = _plan_revisado_chat(f'Plan revisado para {proyecto}', mision=mision)
-            else:
-                respuesta = evidencia_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision)
-                respuesta = respuesta or 'Todavía no hay una revisión guardada en este espacio.'
-            return {'respuesta': respuesta, 'espacio_proyecto': proyecto}
+                estado['respuesta'] = _plan_revisado_chat(f'Plan revisado para {proyecto}', mision=mision,
+                                                         estado_espacio=estado)
+            return {'respuesta': 'Todavía no hay una revisión guardada en este espacio.', **estado,
+                    'espacio_proyecto': proyecto}
         correccion = None
         if bloque:
             try:
@@ -3957,7 +3958,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             raise HTTPException(422, (plan or {}).get('respuesta', 'Indica los bloques que quieres revisar'))
         try:
             resultado = espacio_persistente(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision,
-                                            str(peticion.espacio_envio) if peticion.espacio_envio else None, plan, correccion)
+                                            str(peticion.espacio_envio) if peticion.espacio_envio else None, plan, correccion,
+                                            origen=referencia[1].lower() if referencia else None)
         except ConflictoDeEnvio as error:
             raise HTTPException(409, str(error)) from error
         return {**resultado, 'espacio_proyecto': proyecto}
@@ -4540,14 +4542,15 @@ def _consultar_ultima_revision_chat(pregunta_normalizada, ahora):
             f'{momento} quedó {etiqueta}.')
 
 
-def _plan_revisado_chat(pregunta, *, mision=''):
+def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
     """Un único ciclo a petición del usuario, sin ejecutar ni modificar tareas."""
     if len(pregunta) > 500:
         return "Resume el objetivo del plan en un máximo de 500 caracteres."
     proyecto = proyecto_explicito(pregunta)
     if not proyecto:
         return "Indica un solo proyecto registrado para preparar el plan revisado."
-    resumen = evidencia_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision)
+    resumen = (estado_espacio.get('respuesta') if estado_espacio is not None else
+               evidencia_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision))
     tareas = listar_tareas(proyecto, None)
     if not tareas and resumen:
         return resumen + '\nPara preparar un plan con referencias a tareas, indica una tarea registrada.'
@@ -4572,7 +4575,7 @@ def _plan_revisado_chat(pregunta, *, mision=''):
     except HTTPException as exc:
         if exc.status_code not in (502, 503, 504):
             raise
-        return "No pude completar la revisión ahora. Las tareas siguen sin cambios."
+        return (resumen + "\n" if resumen else "") + "No pude completar la revisión del plan ahora. Las tareas siguen sin cambios."
     finally:
         _limite_plan_chat.reset(token)
     plan = ciclo["plan_revisado"]
