@@ -222,7 +222,34 @@ class ConflictoDeEnvio(ValueError):
     pass
 
 
-def espacio_persistente(ruta, proyecto, mision, envio, plan):
+def respuesta_revision(resultados, envio, mision):
+    return {**respuesta_bloques(resultados), 'revision_espacio': {'id': envio, 'mision': mision}}
+
+
+def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
+    fila = db.execute("""SELECT envio, plan, resultados FROM revisiones
+        WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""", (proyecto, mision)).fetchone()
+    # Una misma corrección tiene un destino estable incluso si se pierde la respuesta.
+    destino = 'r-' + str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([origen, numero, fuente], ensure_ascii=False)))
+    if not fila or fila[0] not in (origen, destino):
+        raise ConflictoDeEnvio('La revisión cambió. Retoma el espacio antes de corregir.')
+    plan, resultados = json.loads(fila[1]), json.loads(fila[2])
+    if fila[0] == destino:
+        return respuesta_revision(resultados, destino, mision)
+    if len(resultados) != len(plan) or not 1 <= numero <= len(plan):
+        raise ConflictoDeEnvio('Retoma la revisión y selecciona un bloque disponible.')
+    indice = numero - 1
+    if resultados[indice]['estado'] not in ('requiere_revision', 'error_sintaxis', 'criterios_incumplidos'):
+        raise ConflictoDeEnvio('El bloque elegido ya tiene un resultado sin errores pendientes.')
+    plan[indice][1] = fuente
+    resultados[indice] = revisar_bloque(*plan[indice])
+    db.execute("""INSERT INTO revisiones(proyecto,mision,envio,plan,resultados) VALUES(?,?,?,?,?)""",
+               (proyecto, mision, destino, json.dumps(plan, ensure_ascii=False),
+                json.dumps(resultados, ensure_ascii=False)))
+    return respuesta_revision(resultados, destino, mision)
+
+
+def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None):
     # Un registro inmutable identifica el plan. Cada resultado se confirma por separado.
     with closing(sqlite3.connect(ruta, timeout=20)) as db:
         with db:
@@ -231,13 +258,15 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan):
                 plan TEXT NOT NULL, resultados TEXT NOT NULL DEFAULT '[]',
                 UNIQUE(proyecto, mision, envio))""")
             db.execute('BEGIN IMMEDIATE')
+            if correccion:
+                return corregir_bloque(db, proyecto, mision, *correccion)
             if plan is None:
-                fila = db.execute("""SELECT rowid, plan FROM revisiones
+                fila = db.execute("""SELECT rowid, plan, envio FROM revisiones
                     WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
                     (proyecto, mision)).fetchone()
                 if fila is None:
                     return {'respuesta': 'Todavía no hay una revisión guardada en este espacio.'}
-                revision, guardado = fila
+                revision, guardado, envio = fila
                 plan = json.loads(guardado)
             else:
                 datos = json.dumps(plan, ensure_ascii=False)
@@ -260,7 +289,7 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan):
                 resultados = json.loads(db.execute('SELECT resultados FROM revisiones WHERE rowid=?',
                                                     (revision,)).fetchone()[0])
                 if len(resultados) == len(plan):
-                    return respuesta_bloques(resultados)
+                    return respuesta_revision(resultados, str(envio), mision)
                 resultados.append(revisar_bloque(*plan[len(resultados)]))
                 db.execute('UPDATE revisiones SET resultados=? WHERE rowid=?',
                            (json.dumps(resultados, ensure_ascii=False), revision))

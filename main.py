@@ -3927,7 +3927,9 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     retomar = pregunta.casefold() == 'retomar espacio de trabajo'
     consultar = pregunta.casefold() == 'estado del espacio de trabajo'
     planificar = pregunta.casefold() == 'plan revisado del espacio de trabajo'
-    if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar or consultar or planificar:
+    orden_correccion, _, fuente = pregunta.partition('\n')
+    bloque = re.fullmatch(r'Corregir bloque ([1-4]) de (r-)?([0-9a-fA-F-]{36})', orden_correccion, re.I)
+    if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar or consultar or planificar or bloque:
         proyecto = proyecto_validado(nombre) if nombre else None
         if not proyecto:
             raise HTTPException(422, "Indica un proyecto registrado para guardar o retomar su espacio")
@@ -3941,12 +3943,21 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 respuesta = evidencia_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision)
                 respuesta = respuesta or 'Todavía no hay una revisión guardada en este espacio.'
             return {'respuesta': respuesta, 'espacio_proyecto': proyecto}
-        plan = None if retomar else plan_espacio(pregunta)
-        if not retomar and not isinstance(plan, list):
+        correccion = None
+        if bloque:
+            try:
+                origen = (bloque[2] or '').lower() + str(uuid.UUID(bloque[3]))
+            except ValueError:
+                raise HTTPException(422, "Identificador de revisión inválido")
+            if not fuente.strip():
+                raise HTTPException(422, "Incluye el contenido corregido del bloque")
+            correccion = (origen, int(bloque[1]), fuente)
+        plan = None if retomar or correccion else plan_espacio(pregunta)
+        if not retomar and not correccion and not isinstance(plan, list):
             raise HTTPException(422, (plan or {}).get('respuesta', 'Indica los bloques que quieres revisar'))
         try:
             resultado = espacio_persistente(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision,
-                                            str(peticion.espacio_envio) if peticion.espacio_envio else None, plan)
+                                            str(peticion.espacio_envio) if peticion.espacio_envio else None, plan, correccion)
         except ConflictoDeEnvio as error:
             raise HTTPException(409, str(error)) from error
         return {**resultado, 'espacio_proyecto': proyecto}
