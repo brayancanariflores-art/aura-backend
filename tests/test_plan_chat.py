@@ -76,6 +76,27 @@ class ChatPrivado(unittest.TestCase):
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
 
+    def test_verificacion_python_con_evidencia(self):
+        simulado = SimpleNamespace(tool_calls=[], content='Las ocho pruebas pasaron.')
+        with patch.object(self.aura.ai_client.chat.completions, 'create',
+                          return_value=SimpleNamespace(choices=[SimpleNamespace(message=simulado)])) as modelo, \
+             patch.object(self.aura, 'guardar_memorias_automaticas'):
+            for codigo, estado, linea in (
+                    ('raise RuntimeError("no ejecutar")', 'compila', None),
+                    ('def sumar(a, b)\n    return a + b', 'error_sintaxis', 1),
+                    ('x = 1\nreturn x', 'error_sintaxis', 2)):
+                with self.subTest(estado=estado, linea=linea):
+                    pedido = 'Comprueba este código Python:\n```python\n' + codigo + '\n```'
+                    r = self.chat.post('/chat', headers=self.headers,
+                                       json={'texto': pedido, 'progresivo': linea == 2})
+                    self.assertEqual(r.status_code, 200)
+                    evidencia = r.json()['verificacion_codigo']
+                    self.assertEqual(evidencia['estado'], estado)
+                    self.assertEqual(evidencia.get('linea'), linea)
+                    self.assertFalse(evidencia['ejecutado'])
+                    self.assertNotIn('ocho pruebas pasaron', r.json()['respuesta'])
+            modelo.assert_not_called()
+
     def test_intencion_documental_en_chat(self):
         mensaje = SimpleNamespace(content='Solución simulada del ejercicio.', tool_calls=[])
         salida = SimpleNamespace(choices=[SimpleNamespace(message=mensaje)])
