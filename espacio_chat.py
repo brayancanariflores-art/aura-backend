@@ -115,6 +115,41 @@ def resolver_espacio(pregunta):
     return respuesta_bloques([revisar_bloque(*bloque) for bloque in plan])
 
 
+def evidencia_del_espacio(ruta, proyecto, mision=''):
+    """Instantánea de la última revisión del ámbito, sin reanudar ni transmitir contenido."""
+    if not ruta.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(ruta.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+            fila = db.execute("""SELECT json_array_length(plan), resultados FROM revisiones
+                WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
+                (proyecto, mision)).fetchone()
+        if fila is None:
+            return None
+        total, datos = fila
+        resultados = json.loads(datos)
+        if not isinstance(resultados, list) or not 0 <= len(resultados) <= total <= 4:
+            raise ValueError('Registro incompleto')
+        descripciones = {
+            ('tabla', 'estructura_comprobada'): 'Se comprobó la estructura de la tabla.',
+            ('codigo', 'compila'): 'Python compiló el código. Falta comprobar su comportamiento.',
+            ('codigo', 'error_sintaxis'): 'Hay un error de sintaxis. Revisa y vuelve a presentar el código.',
+            ('formula', 'presentada'): 'Fórmula presentada. Su validez matemática queda por comprobar.',
+        }
+        pasos = []
+        for indice in range(total):
+            if indice >= len(resultados):
+                detalle = 'Comprobación pendiente. Retoma la revisión para continuar.'
+            else:
+                r = resultados[indice]
+                detalle = descripciones.get((r['tipo'], r['estado']),
+                    'Sin comprobación concluyente. Revisa el diagnóstico del bloque.')
+            pasos.append(f'Bloque {indice + 1}: {detalle}')
+        return '\n'.join(pasos)
+    except (sqlite3.Error, ValueError, KeyError, TypeError):
+        return 'La evidencia guardada no está disponible para esta revisión.'
+
+
 class ConflictoDeEnvio(ValueError):
     pass
 
