@@ -261,6 +261,36 @@ class ChatPrivado(unittest.TestCase):
                 self.assertNotIn('Privado', evidencia)
                 self.assertNotIn('Fórmula presentada', evidencia)
 
+    def test_decision_de_continuidad_vinculada_a_la_revision(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers,
+                                  json={'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+        def estado():
+            return enviar('Estado del espacio de trabajo').json()['revision_espacio']
+        revisar = espacio_chat.revisar_bloque
+        def interrumpir(formato, fuente):
+            if formato == 'latex':
+                raise InterruptedError()
+            return revisar(formato, fuente)
+        with patch.object(espacio_chat, 'revisar_bloque', side_effect=interrumpir):
+            with self.assertRaises(InterruptedError):
+                enviar('Espacio de trabajo\n```python\nx = (\n```\n```latex\nx^2\n```')
+        decision = estado()
+        self.assertEqual((decision['accion'], decision['bloque']), ('retomar', 2))
+        orden = 'Retomar revisión ' + decision['id']
+        with patch.object(espacio_chat, 'revisar_bloque', wraps=revisar) as herramienta:
+            self.assertEqual(len(enviar(orden).json()['espacio']), 2)
+            siguiente = estado()
+            self.assertEqual((siguiente['accion'], siguiente['bloque']), ('corregir', 1))
+            self.assertEqual(enviar(orden).status_code, 200)
+            herramienta.assert_called_once()
+        enviar('Espacio de trabajo\n```latex\ny^2\n```')
+        self.assertNotIn('accion', estado())
+        self.assertEqual(enviar(orden).status_code, 409)
+
     def test_espacio_retoma_desde_el_primer_bloque_pendiente(self):
         import espacio_chat
         carpeta = self.enterContext(TemporaryDirectory())
