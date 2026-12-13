@@ -342,6 +342,41 @@ class ChatPrivado(unittest.TestCase):
                 cancelada = self.chat.post(f'{ruta}/{eid}/control', headers=self.headers, json=decision).json()
                 self.assertEqual(cancelada['estado'], 'cancelada')
 
+    def test_reinicio_y_auditoria_exigen_estado_reconocido(self):
+        from ejecucion_proyecto import Ejecuciones
+        with TemporaryDirectory() as carpeta, patch.object(
+                self.aura, 'AGENT_DB', str(Path(carpeta) / 'agente.db')), patch.object(
+                self.aura, 'TASK_DB', str(Path(carpeta) / 'tareas.db')):
+            self.aura.inicializar_tareas()
+            proyecto = 'Proyecto Centinela'
+            self.aura.guardar_tarea(proyecto, 'Contar muestras')
+            tareas = self.aura.listar_tareas(proyecto, None)
+            tid = tareas[0]['id']
+            motor = Ejecuciones(self.aura.agente_db, self.aura.verificar_estados_sqlite)
+            motor.crear('simulada', proyecto, 'continuo',
+                        [{'tarea_id': tid, 'estado_afirmado': 'pendiente'}])
+            for estado in ('sin clasificar', b'ilegible'):
+                with self.subTest(estado=estado):
+                    with sqlite3.connect(self.aura.TASK_DB) as db:
+                        db.execute('UPDATE tareas SET estado=? WHERE id=?', (estado, tid))
+                    propuesta, = self.aura.auditar_plan_cognitivo(proyecto, tareas, [{'evidencia_ids': [tid]}], 1)
+                    self.assertEqual(propuesta['tareas_ya_completadas'], [])
+                    self.assertEqual(propuesta['calidad_evidencia'], 'requiere_revision_de_evidencia')
+                    self.assertEqual(propuesta['verificacion_sqlite'][0]['veredicto'], 'registro_no_disponible')
+            with sqlite3.connect(self.aura.TASK_DB) as db:
+                db.execute('UPDATE tareas SET estado=? WHERE id=?', ('sin clasificar', tid))
+            motor.recuperar()
+            bloqueada = motor.obtener('simulada')
+            self.assertEqual((bloqueada['estado'], bloqueada['siguiente']), ('bloqueada', 0))
+            self.assertEqual(bloqueada['evidencias'][0]['veredicto'], 'registro_no_disponible')
+            with sqlite3.connect(self.aura.TASK_DB) as db:
+                db.execute('UPDATE tareas SET estado=? WHERE id=?', ('pendiente', tid))
+            motor.control('simulada', 'reanudar', bloqueada['revision'])
+            motor.recuperar()
+            final = motor.obtener('simulada')
+            self.assertEqual(final['estado'], 'finalizada')
+            self.assertEqual([e['veredicto'] for e in final['evidencias']], ['registro_no_disponible', 'verificada'])
+
     def test_reinicio_aisla_tareas_con_estado_ilegible(self):
         from ejecucion_proyecto import Ejecuciones
         with TemporaryDirectory() as carpeta, patch.object(
