@@ -164,6 +164,8 @@ def generar_python_verificado(cliente, modelo, mensajes):
 
     resultado = comprobar_compilacion(fuente)
     fuente, resultado = recuperar_dos_puntos(fuente, resultado)
+    if resultado["verificacion_codigo"].get("estado") == "error_sintaxis":
+        fuente, resultado = reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado)
     return adjuntar_modulo(fuente, resultado)
 
 
