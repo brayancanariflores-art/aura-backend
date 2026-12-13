@@ -211,6 +211,40 @@ class ChatPrivado(unittest.TestCase):
                     self.assertNotIn('ocho pruebas pasaron', r.json()['respuesta'])
             modelo.assert_not_called()
 
+    def test_plan_de_busquedas_comparte_evidencia_y_limita_ejecuciones(self):
+        llamadas = [dict(id=str(i), type='function', function=dict(
+            name='web_search', arguments=json.dumps({'query': q})))
+            for i, q in enumerate(['Lote  A', 'Lote A', 'Lote B', 'Lote C', 'Lote D'])]
+        mensaje = SimpleNamespace(tool_calls=[SimpleNamespace(id=t['id'], function=SimpleNamespace(
+            **t['function'])) for t in llamadas], model_dump=lambda **_: {
+                'role': 'assistant', 'tool_calls': llamadas})
+        respuestas = [SimpleNamespace(choices=[SimpleNamespace(message=m)]) for m in (
+            mensaje, SimpleNamespace(content='Se consultó el lote A.'))]
+        with patch.object(self.aura.ai_client.chat.completions, 'create', side_effect=respuestas) as modelo, \
+             patch.object(self.aura, 'web_search', return_value='Dato de muestra') as buscar, \
+             patch.object(self.aura, 'guardar_memorias_automaticas'):
+            salida = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
+            self.assertEqual(salida.status_code, 200)
+            self.assertEqual(buscar.call_count, 3)
+            usados = [m['content'] for m in modelo.call_args.kwargs['messages'] if m['role'] == 'tool']
+            self.assertEqual(usados[:2], ['Dato de muestra'] * 2)
+            self.assertIn('pendiente', usados[4])
+
+    def test_espacio_revisa_bloques_con_herramientas_locales(self):
+        texto = ("Espacio de trabajo\n```csv\nSerie;Valor\nA;2\nB;5\n```\n"
+                 "```python\nprint(\n```\n```latex\nx^2\n```")
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            datos = self.chat.post('/chat', headers=self.headers, json={'texto': texto}).json()
+            tabla, codigo, formula = datos['espacio']
+            self.assertEqual(tabla['filas'], [['A', '2'], ['B', '5']])
+            self.assertEqual(codigo['estado'], 'error_sintaxis')
+            self.assertEqual(formula['estado'], 'presentada')
+            auto = self.chat.post('/chat', headers=self.headers, json={
+                'texto': 'Revisa estos bloques:\n```\nGrupo,Unidades\nA,4\n```'}).json()['espacio'][0]
+            self.assertEqual(auto['herramienta'], 'csv')
+            self.assertEqual(auto['intentos_previos'][0]['herramienta'], 'json')
+            modelo.assert_not_called()
+
     def test_intencion_documental_en_chat(self):
         mensaje = SimpleNamespace(content='Solución simulada del ejercicio.', tool_calls=[])
         salida = SimpleNamespace(choices=[SimpleNamespace(message=mensaje)])
