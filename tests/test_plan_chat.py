@@ -76,6 +76,33 @@ class ChatPrivado(unittest.TestCase):
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
 
+    def test_codigo_generado_con_evidencia(self):
+        pedido = 'Escribe una función en Python que sume dos enteros y comprueba el código.'
+        for codigo, fin, progreso, estado in (
+                ('def suma(a, b):\n    return a + b', 'stop', False, 'compila'),
+                ('def suma(a, b)\n    return a + b', 'stop', True, 'error_sintaxis'),
+                ('x = 1', 'length', False, 'sin_verificar')):
+            with self.subTest(estado=estado):
+                mensaje = SimpleNamespace(tool_calls=[], refusal=None, content=json.dumps({
+                    'codigo': codigo, 'resultado': 'Ocho pruebas pasaron.'}))
+                opcion = SimpleNamespace(message=mensaje, finish_reason=fin)
+                with patch.object(self.aura.ai_client.chat.completions, 'create',
+                                  return_value=SimpleNamespace(choices=[opcion])) as modelo, \
+                     patch.object(self.aura, 'guardar_memorias_automaticas'):
+                    respuesta = self.chat.post('/chat', headers=self.headers,
+                                               json={'texto': pedido, 'progresivo': progreso})
+                self.assertEqual(respuesta.status_code, 200)
+                dato = respuesta.json()
+                self.assertEqual(dato['verificacion_codigo']['estado'], estado)
+                self.assertFalse(dato['verificacion_codigo']['ejecutado'])
+                self.assertNotIn('Ocho pruebas pasaron', dato['respuesta'])
+                self.assertEqual(self.aura.cargar_historial_reciente(1)[0]['content'], dato['respuesta'])
+                if fin == 'stop':
+                    self.assertIn(codigo, dato['respuesta'])
+                else:
+                    self.assertNotIn(codigo, dato['respuesta'])
+                modelo.assert_called_once()
+
     def test_verificacion_python_con_evidencia(self):
         simulado = SimpleNamespace(tool_calls=[], content='Las ocho pruebas pasaron.')
         with patch.object(self.aura.ai_client.chat.completions, 'create',

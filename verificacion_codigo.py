@@ -21,6 +21,10 @@ def verificar_fragmento(pregunta):
     if not cierre or siguiente.strip() or not fuente.strip():
         return None
 
+    return comprobar_compilacion(fuente)
+
+
+def comprobar_compilacion(fuente):
     try:
         proceso = subprocess.run(
             [sys.executable, "-I", "-S", "-Wignore", str(Path(__file__).resolve())],
@@ -40,6 +44,45 @@ def verificar_fragmento(pregunta):
         texto = "El compilador no pudo completar la comprobación."
     return {"respuesta": texto + " No se ejecutaron el programa ni sus pruebas.",
             "verificacion_codigo": {**evidencia, "ejecutado": False}}
+
+
+def pide_python_verificado(texto):
+    inicio = r"^(?:aura )?(?:por favor )?(?:(?:puedes|podrias) )?"
+    generar = r"(?:escribe|escribeme|escribir|generar?|crear?|implementar?|programar?|desarrollar?)\b"
+    pruebas = (r"\b(?:comprueba(?:lo|la)?|verifica(?:lo|la)?|valida(?:lo|la)?|"
+               r"prueba(?:lo|la)?|pruebas|tests)\b")
+    return bool(re.match(inicio + generar, texto) and re.search(r"\bpython\b", texto)
+                and re.search(pruebas, texto))
+
+
+def generar_python_verificado(cliente, modelo, mensajes):
+    instrucciones = {
+        "role": "system",
+        "content": ("Entrega un objeto JSON con el campo codigo, un único módulo Python completo. "
+                    "Incluye en el módulo los ejemplos o pruebas solicitados. "
+                    "El servidor informa el resultado de compilación. No declares ejecuciones.")
+    }
+    respuesta = cliente.chat.completions.create(
+        model=modelo, messages=[instrucciones, *mensajes], response_format={"type": "json_object"})
+    opcion = respuesta.choices[0] if respuesta.choices else None
+    fuente = None
+    if opcion and opcion.finish_reason == "stop" and not opcion.message.refusal:
+        try:
+            contenido = json.loads(opcion.message.content or "")
+        except ValueError:
+            contenido = None
+        if isinstance(contenido, dict):
+            fuente = contenido.get("codigo")
+    if not isinstance(fuente, str) or not fuente.strip() or len(fuente) > 64000:
+        return {"respuesta": "No obtuve un módulo Python completo para verificar. No se ejecutaron pruebas.",
+                "verificacion_codigo": {"estado": "sin_verificar", "ejecutado": False}}
+
+    resultado = comprobar_compilacion(fuente)
+    # Mantén literales con acentos graves dentro del bloque de código.
+    longitud = max((len(marca) for marca in re.findall(r"`+", fuente)), default=0)
+    cerca = "`" * max(3, longitud + 1)
+    resultado["respuesta"] += f"\n\n{cerca}python\n{fuente}\n{cerca}"
+    return resultado
 
 
 if __name__ == "__main__":
