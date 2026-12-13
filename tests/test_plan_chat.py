@@ -123,6 +123,13 @@ class ChatPrivado(unittest.TestCase):
                 self.assertEqual(evidencia['estado'], 'compila' if recuperado else 'error_sintaxis')
                 esperado = fuente.replace(' # medida', ': # medida') if recuperado else fuente
                 self.assertIn(esperado, dato['respuesta'])
+                if not recuperado:
+                    self.assertEqual(evidencia['linea'], 3)
+                    self.assertEqual(intento['error_candidata']['linea'], 4)
+                    self.assertEqual(intento['error_candidata']['detalle'], 'invalid syntax')
+                    self.assertIn('línea 4', dato['respuesta'])
+                    self.assertIn('invalid syntax', dato['respuesta'])
+                    self.assertEqual(self.aura.cargar_historial_reciente(1)[0]['content'], dato['respuesta'])
 
     def test_verificacion_python_con_evidencia(self):
         simulado = SimpleNamespace(tool_calls=[], content='Las ocho pruebas pasaron.')
