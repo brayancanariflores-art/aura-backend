@@ -76,6 +76,31 @@ class ChatPrivado(unittest.TestCase):
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
 
+    def test_promedio_valida_toda_la_lista(self):
+        mensaje = SimpleNamespace(tool_calls=[], content='El promedio es 15.')
+        opcion = SimpleNamespace(message=mensaje, finish_reason='stop')
+        with patch.object(self.aura.ai_client.chat.completions, 'create',
+                          return_value=SimpleNamespace(choices=[opcion])) as modelo, \
+             patch.object(self.aura, 'guardar_memorias_automaticas'):
+            for lista, texto in (('[10, "ausente", 20]', 'posición 2'),
+                                 ('[true, 10]', 'posición 1'), ('[10, null]', 'posición 2'),
+                                 ('[NaN, 2]', 'número finito'),
+                                 ('[]', 'vacía'), ('[0.1, 0.2]', '0.15'),
+                                 ('[1e50, 3, -1e50]', '1 (3 valores)')):
+                with self.subTest(lista=lista):
+                    r = self.chat.post('/chat', headers=self.headers,
+                                       json={'texto': 'Calcula el promedio de ' + lista})
+                    self.assertEqual(r.status_code, 200)
+                    self.assertIn(texto, r.json()['respuesta'])
+            pedido = 'Escribe una función en Python que calcule el promedio de una lista.'
+            ejemplo = self.chat.post('/chat', headers=self.headers, json={'texto': pedido}).json()['respuesta']
+            import inspect
+            from promedio_chat import promedio
+            self.assertEqual(ejemplo.split('```python\n')[1].split('```')[0], inspect.getsource(promedio))
+            with self.assertRaisesRegex(ValueError, 'posición 2'):
+                promedio([10, 'ausente', 20])
+            modelo.assert_not_called()
+
     def test_codigo_generado_con_evidencia(self):
         pedido = 'Escribe una función en Python que sume dos enteros y comprueba el código.'
         for codigo, fin, progreso, estado in (

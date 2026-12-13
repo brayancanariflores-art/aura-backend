@@ -1,0 +1,50 @@
+"""Media aritmética para listas explícitas y para ejemplos de programación."""
+import inspect
+import json
+import re
+from decimal import Decimal, DecimalException
+
+
+def promedio(valores):
+    """Devuelve la media como Decimal. Informa la posición del primer dato inválido."""
+    from decimal import Decimal
+    from statistics import mean
+
+    numeros = []
+    for posicion, valor in enumerate(valores, 1):
+        if isinstance(valor, bool) or not isinstance(valor, (int, float, Decimal)):
+            raise ValueError(f"Se necesita un número en la posición {posicion}.")
+        numero = valor if isinstance(valor, Decimal) else Decimal(str(valor))
+        if not numero.is_finite():
+            raise ValueError(f"Se necesita un número finito en la posición {posicion}.")
+        # statistics.mean suma fracciones exactas antes de redondear el cociente.
+        if abs(numero.as_tuple().exponent) > 2000 or len(numero.as_tuple().digits) > 2000:
+            raise ValueError(f"El número de la posición {posicion} supera la precisión admitida.")
+        numeros.append(numero)
+    if not numeros:
+        raise ValueError("La lista está vacía. Se necesita al menos un número.")
+    return mean(numeros)
+
+
+def responder_promedio(texto):
+    pedido = re.fullmatch(
+        r"(?:¿)?(?:(?:calcula(?:me|r)?|dame|cu[aá]l es) )?(?:el |la )?"
+        r"(?:promedio|media aritm[eé]tica)\s*(?:de\s*)?:?\s*(\[.*\])[.?!\s]*",
+        texto, re.I | re.S)
+    if pedido:
+        try:
+            valores = json.loads(pedido[1], parse_int=Decimal, parse_float=Decimal, parse_constant=Decimal)
+        except (ValueError, DecimalException, RecursionError):
+            return 'Escribe una lista entre corchetes, con los valores separados por comas y los decimales con punto.'
+        try:
+            resultado = promedio(valores)
+        except ValueError as error:
+            return str(error)
+        return f"El promedio es {resultado} ({len(valores)} valores)."
+    if re.fullmatch(
+            r"(?:escribe|genera|implementa|crea) una funci[oó]n (?:en |de )?python "
+            r"(?:para calcular|que calcule) (?:el promedio|la media aritm[eé]tica) "
+            r"de una lista(?: de n[uú]meros)?[.!]?", texto, re.I):
+        return ("La función devuelve la media como Decimal. Si encuentra un dato inválido, "
+                "indica su posición.\n\n```python\n" + inspect.getsource(promedio) + "```")
+    return None
