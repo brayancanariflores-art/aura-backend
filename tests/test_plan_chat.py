@@ -310,6 +310,25 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(enviar('Retomar espacio de trabajo').json(), corregido)
             herramienta.assert_called_once_with('csv', 'A,B\n1,2\n2,3', {'filas':2})
 
+    def test_chat_cambia_lector_segun_diagnostico(self):
+        def revisar(formato, contenido):
+            texto = ('Espacio de trabajo\n```' + formato + '\n' + contenido +
+                     '\n```\n```criterios-tabla\n{"columnas":["Serie"],"filas":2}\n```')
+            return self.chat.post('/chat', headers=self.headers, json={'texto':texto}).json()['espacio'][0]
+        registros = '{"Serie":"A"}\n{"Serie":"B"}'
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            resultado = revisar('', registros)
+            self.assertEqual((resultado['herramienta'], resultado['estado']), ('jsonl', 'criterios_cumplidos'))
+            self.assertEqual([i['herramienta'] for i in resultado['intentos_previos']], ['json'])
+            self.assertEqual(revisar('json', registros)['estado'], 'requiere_revision')
+            fallo = revisar('', registros + '\n{"Serie":')
+            self.assertIn('línea 3', fallo['detalle'])
+            self.assertNotIn('filas', fallo)
+            tabla = revisar('', '|Serie|Zona|\n|:---|---:|\n|A|N\\|E|\n|B|S|')
+            self.assertEqual(tabla['filas'][0], ['A', 'N|E'])
+            self.assertEqual(tabla['estado'], 'criterios_cumplidos')
+            modelo.assert_not_called()
+
     def test_criterios_de_tabla_por_chat_y_evidencia_guardada(self):
         carpeta = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
