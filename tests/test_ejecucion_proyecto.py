@@ -20,7 +20,8 @@ class EjecucionProyecto(unittest.TestCase):
     def conectar(self):
         def verificar(proyecto, afirmaciones):
             self.llamadas.append((proyecto, afirmaciones[0]['tarea_id']))
-            return [{'veredicto': 'verificada', 'evidencia_sqlite': {'estado': afirmaciones[0]['estado_afirmado']}}]
+            return [{**afirmaciones[0], 'veredicto': 'verificada', 'evidencia_sqlite': {
+                'id': afirmaciones[0]['tarea_id'], 'estado': afirmaciones[0]['estado_afirmado']}}]
         return Ejecuciones(lambda: sqlite3.connect(self.db), verificar)
 
     def test_reinicio_retoma_el_siguiente_paso_y_cierra(self):
@@ -100,6 +101,44 @@ class EjecucionProyecto(unittest.TestCase):
                 trabajo.result(timeout=5)
         self.assertEqual(self.llamadas, [('Ruta','ejemplo-a'), ('Ruta','ejemplo-b')])
         self.assertEqual(self.motor.obtener('uno')['revision'], 2)
+
+    def test_contencion_reintenta_una_vez_y_respeta_reinicio_y_supervision(self):
+        fuente = Path(self.db).with_name('fuente.db')
+        verificar = self.motor.verificar
+        def consultar(proyecto, afirmaciones):
+            with sqlite3.connect(fuente, timeout=0) as lectura:
+                lectura.execute('SELECT * FROM hechos').fetchall()
+            return verificar(proyecto, afirmaciones)
+        motor = Ejecuciones(self.motor.conectar, consultar)
+        motor.crear('uno', 'Ruta', 'continuo', self.alcance)
+        motor.crear('dos', 'Bodega', 'supervisado', self.alcance)
+        with sqlite3.connect(fuente) as bloqueo:
+            bloqueo.execute('CREATE TABLE hechos(id)')
+            bloqueo.execute('BEGIN EXCLUSIVE')
+            motor.paso('uno')
+            self.assertEqual(motor.obtener('uno')['estado'], 'activa')
+            self.assertEqual(motor.control('dos', 'aprobar', 0)['estado'], 'bloqueada')
+            motor = Ejecuciones(self.motor.conectar, consultar)
+            motor.recuperar()
+            detalle = motor.obtener('uno')
+            self.assertEqual(detalle['estado'], 'bloqueada')
+            self.assertEqual([e['evento'] for e in detalle['historial']],
+                             ['autorizada', 'reintento_pendiente', 'requiere_revision'])
+            self.assertEqual(detalle['siguiente'], 0)
+            self.assertEqual(detalle['evidencias'][-1]['motivo'], 'registro_ocupado_tras_reintento')
+        motor.control('uno', 'reanudar', detalle['revision'])
+        motor.recuperar()
+        self.assertEqual(motor.obtener('uno')['estado'], 'finalizada')
+        self.assertEqual(self.llamadas, [('Ruta', 'ejemplo-a'), ('Ruta', 'ejemplo-b')])
+
+    def test_evidencia_incompleta_no_detiene_la_recuperacion_de_otro_proyecto(self):
+        verificar = self.motor.verificar
+        self.motor.verificar = lambda p, a: [] if p == 'Ruta' else verificar(p, a)
+        self.motor.crear('uno', 'Ruta', 'continuo', self.alcance)
+        self.motor.crear('dos', 'Bodega', 'continuo', self.alcance)
+        self.motor.recuperar()
+        self.assertEqual(self.motor.obtener('uno')['evidencias'][0]['motivo'], 'evidencia_invalida')
+        self.assertEqual(self.motor.obtener('dos')['estado'], 'finalizada')
 
     def test_supervision_pausa_y_cancelacion_persisten(self):
         m = self.motor

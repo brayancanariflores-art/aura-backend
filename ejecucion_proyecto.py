@@ -111,18 +111,48 @@ class Ejecuciones:
             self._registrar(db, fila, fila['estado'], fila['siguiente'], 'paso_corregido', detalle)
         return self.obtener(eid)
 
+    def _leer_evidencia(self, proyecto, afirmacion):
+        try:
+            resultados = self.verificar(proyecto, [afirmacion])
+        except sqlite3.Error as error:
+            codigo = getattr(error, 'sqlite_errorcode', 0) or 0
+            ocupado = (codigo & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+            return {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
+                    'motivo': 'registro_ocupado' if ocupado else 'error_de_lectura'}
+        invalida = {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None, 'motivo': 'evidencia_invalida'}
+        if not isinstance(resultados, list) or len(resultados) != 1 or not isinstance(resultados[0], dict):
+            return invalida
+        dato = resultados[0]
+        if any(dato.get(k) != v for k, v in afirmacion.items()) or 'evidencia_sqlite' not in dato:
+            return invalida
+        veredicto = dato.get('veredicto')
+        registro = dato.get('evidencia_sqlite')
+        if veredicto in ('registro_no_disponible', 'sin_registro_en_proyecto') and registro is None:
+            return dato
+        if not isinstance(registro, dict) or registro.get('id') != afirmacion['tarea_id']:
+            return invalida
+        observado = registro.get('estado')
+        if observado not in ('pendiente', 'completada'):
+            return invalida
+        esperado = 'verificada' if observado == afirmacion['estado_afirmado'] else 'contradicha_por_sqlite'
+        return dato if veredicto == esperado else invalida
+
     def _comprobar(self, db, fila):
         alcance = self._alcance_vigente(db, fila)
         indice = fila['siguiente']
         afirmacion = alcance[indice]
-        try:
-            dato, = self.verificar(fila['proyecto'], [afirmacion])
-        except sqlite3.Error:
-            dato = {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None}
+        dato = self._leer_evidencia(fila['proyecto'], afirmacion)
         evidencia = {**afirmacion, 'paso': indice + 1, 'veredicto': dato['veredicto'],
                      'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
         if dato.get('motivo'):
             evidencia['motivo'] = dato['motivo']
+        if dato.get('motivo') == 'registro_ocupado' and fila['modo'] == 'continuo':
+            ultimo, = db.execute('SELECT evento FROM historial_ejecucion WHERE ejecucion=? AND revision=?',
+                                 (fila['id'], fila['revision'])).fetchone()
+            if ultimo != 'reintento_pendiente':
+                self._registrar(db, fila, 'activa', indice, 'reintento_pendiente', evidencia)
+                return
+            evidencia['motivo'] = 'registro_ocupado_tras_reintento'
         if dato['veredicto'] != 'verificada':
             self._registrar(db, fila, 'bloqueada', indice, 'requiere_revision', evidencia)
             return
@@ -147,8 +177,10 @@ class Ejecuciones:
     def recuperar(self):
         with self.conectar() as db:
             ids = db.execute("SELECT id FROM ejecuciones_proyecto WHERE estado='activa'").fetchall()
-        for eid, in ids:
-            self.continuar(eid)
+        pendientes = [eid for eid, in ids]
+        while pendientes:
+            # Una ronda por proyecto deja avanzar a los demás antes de un reintento.
+            pendientes = [eid for eid in pendientes if self.paso(eid)]
 
     def control(self, eid, accion, revision):
         with self.conectar() as db:
