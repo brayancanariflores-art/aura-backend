@@ -64,14 +64,20 @@ def recuperar_dos_puntos(fuente, original):
     lineas[indice] = linea[:posicion] + ":" + linea[posicion:]
     candidata = "".join(lineas)
     verificada = comprobar_compilacion(candidata)
-    estado = verificada["verificacion_codigo"]["estado"]
+    comprobacion = verificada["verificacion_codigo"]
+    estado = comprobacion["estado"]
+    reparacion = {"diagnostico": error["detalle"], "linea": error["linea"], "estado": estado}
     if estado == "compila":
         fuente, original = candidata, verificada
         mensaje = f"Añadí los dos puntos que faltaban en la línea {error['linea']}. "
+    elif estado == "error_sintaxis":
+        reparacion["error_candidata"] = {campo: comprobacion[campo] for campo in ("linea", "columna", "detalle")}
+        lugar = f" en la línea {comprobacion['linea']}" if comprobacion["linea"] else ""
+        mensaje = (f"Al probar la corrección, Python encontró un error{lugar}: {comprobacion['detalle']}. "
+                   "Conservo el código original. ")
     else:
         mensaje = "La corrección propuesta no quedó verificada. Conservo el código original. "
-    original["verificacion_codigo"]["reparacion"] = {
-        "diagnostico": error["detalle"], "linea": error["linea"], "estado": estado}
+    original["verificacion_codigo"]["reparacion"] = reparacion
     original["respuesta"] = mensaje + original["respuesta"]
     return fuente, original
 
