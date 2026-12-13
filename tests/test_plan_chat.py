@@ -230,6 +230,35 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(usados[:2], ['Dato de muestra'] * 2)
             self.assertIn('pendiente', usados[4])
 
+    def test_espacio_retoma_desde_el_primer_bloque_pendiente(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'AGENT_DB', str(Path(carpeta) / 'agente.db')))
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        self.aura.inicializar_agente()
+        proyecto = 'Proyecto Centinela'
+        with self.aura.agente_db() as db:
+            mision = self.aura._guardar_mision_agente(db, 'Ensayo', {
+                'proyecto': proyecto, 'plan': {}, 'auditoria': {}})
+        def enviar(texto, nombre=proyecto, mid=mision):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': nombre, 'espacio_mision': mid})
+        original = espacio_chat.revisar_bloque
+        def interrumpir(formato, texto):
+            if formato == 'latex':
+                raise InterruptedError('Interrupción simulada')
+            return original(formato, texto)
+        with patch.object(espacio_chat, 'revisar_bloque', side_effect=interrumpir):
+            with self.assertRaises(InterruptedError):
+                enviar('Espacio de trabajo\n```csv\nA,B\n1,2\n```\n```latex\nx^2\n```')
+        with patch.object(espacio_chat, 'revisar_bloque', wraps=original) as revisar:
+            self.assertEqual(enviar('Retomar espacio de trabajo', 'Estrella Azul').status_code, 404)
+            self.assertFalse(enviar('Retomar espacio de trabajo', mid=None).json().get('espacio'))
+            resultado = enviar('Retomar espacio de trabajo').json()
+            self.assertEqual([r['tipo'] for r in resultado['espacio']], ['tabla', 'formula'])
+            self.assertEqual(enviar('Retomar espacio de trabajo').json(), resultado)
+            self.assertEqual([c.args[0] for c in revisar.call_args_list], ['latex'])
+
     def test_espacio_revisa_bloques_con_herramientas_locales(self):
         texto = ("Espacio de trabajo\n```csv\nSerie;Valor\nA;2\nB;5\n```\n"
                  "```python\nprint(\n```\n```latex\nx^2\n```")

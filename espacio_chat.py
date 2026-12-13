@@ -3,6 +3,9 @@ import csv
 import io
 import json
 import re
+import sqlite3
+import uuid
+from contextlib import closing
 
 from verificacion_codigo import comprobar_compilacion
 
@@ -75,7 +78,7 @@ def revisar_bloque(formato, texto):
                 detalle=intentos[-1]['detalle'] if intentos else 'Formato sin herramienta local.')
 
 
-def resolver_espacio(pregunta):
+def plan_espacio(pregunta):
     cabecera, _, cuerpo = pregunta.partition('\n')
     orden = cabecera.strip().casefold().rstrip(':')
     peticion_bloques = re.fullmatch(
@@ -97,6 +100,64 @@ def resolver_espacio(pregunta):
         bloques.append(('', cuerpo))
     if not bloques or any(not texto.strip() for _, texto in bloques):
         return {'respuesta': 'Añade datos o un bloque de código o fórmula para revisar.'}
-    resultados = [revisar_bloque(formato, texto) for formato, texto in bloques]
+    return bloques
+
+
+def respuesta_bloques(resultados):
     return {'respuesta': '\n'.join(f"Bloque {i}: {r['detalle']}" for i, r in enumerate(resultados, 1)),
             'espacio': resultados}
+
+
+def resolver_espacio(pregunta):
+    plan = plan_espacio(pregunta)
+    if not isinstance(plan, list):
+        return plan
+    return respuesta_bloques([revisar_bloque(*bloque) for bloque in plan])
+
+
+class ConflictoDeEnvio(ValueError):
+    pass
+
+
+def espacio_persistente(ruta, proyecto, mision, envio, plan):
+    # Un registro inmutable identifica el plan. Cada resultado se confirma por separado.
+    with closing(sqlite3.connect(ruta, timeout=20)) as db:
+        with db:
+            db.execute("""CREATE TABLE IF NOT EXISTS revisiones (
+                proyecto TEXT NOT NULL, mision TEXT NOT NULL, envio TEXT NOT NULL,
+                plan TEXT NOT NULL, resultados TEXT NOT NULL DEFAULT '[]',
+                UNIQUE(proyecto, mision, envio))""")
+            db.execute('BEGIN IMMEDIATE')
+            if plan is None:
+                fila = db.execute("""SELECT rowid, plan FROM revisiones
+                    WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
+                    (proyecto, mision)).fetchone()
+                if fila is None:
+                    return {'respuesta': 'Todavía no hay una revisión guardada en este espacio.'}
+                revision, guardado = fila
+                plan = json.loads(guardado)
+            else:
+                datos = json.dumps(plan, ensure_ascii=False)
+                if not envio:
+                    anterior = db.execute("""SELECT envio, plan FROM revisiones
+                        WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
+                        (proyecto, mision)).fetchone()
+                    envio = anterior[0] if anterior and anterior[1] == datos else str(uuid.uuid4())
+                db.execute("""INSERT INTO revisiones(proyecto,mision,envio,plan) VALUES(?,?,?,?)
+                           ON CONFLICT(proyecto,mision,envio) DO NOTHING""", (proyecto,mision,envio,datos))
+                revision, guardado = db.execute("""SELECT rowid,plan FROM revisiones
+                    WHERE proyecto=? AND mision=? AND envio=?""", (proyecto,mision,envio)).fetchone()
+                if guardado != datos:
+                    raise ConflictoDeEnvio('Este envío ya identifica otro contenido.')
+        while True:
+            with db:
+                # Los lectores concurrentes pueden consultar, pero solo un trabajador
+                # verifica el siguiente bloque. Las herramientas aquí son locales y acotadas.
+                db.execute('BEGIN IMMEDIATE')
+                resultados = json.loads(db.execute('SELECT resultados FROM revisiones WHERE rowid=?',
+                                                    (revision,)).fetchone()[0])
+                if len(resultados) == len(plan):
+                    return respuesta_bloques(resultados)
+                resultados.append(revisar_bloque(*plan[len(resultados)]))
+                db.execute('UPDATE revisiones SET resultados=? WHERE rowid=?',
+                           (json.dumps(resultados, ensure_ascii=False), revision))
