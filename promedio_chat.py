@@ -7,13 +7,15 @@ import re
 from decimal import Decimal, DecimalException
 
 
-def promedio(valores):
+def promedio(valores, *, omitir_nulos=False):
     """Devuelve la media como Decimal. Informa la posición del primer dato inválido."""
     from decimal import Decimal
     from statistics import mean
 
     numeros = []
     for posicion, valor in enumerate(valores, 1):
+        if omitir_nulos and valor is None:
+            continue
         if isinstance(valor, bool) or not isinstance(valor, (int, float, Decimal)):
             raise ValueError(f"Se necesita un número en la posición {posicion}.")
         numero = valor if isinstance(valor, Decimal) else Decimal(str(valor))
@@ -24,6 +26,8 @@ def promedio(valores):
             raise ValueError(f"El número de la posición {posicion} supera la precisión admitida.")
         numeros.append(numero)
     if not numeros:
+        if omitir_nulos:
+            raise ValueError("No quedan números para calcular el promedio.")
         raise ValueError("La lista está vacía. Se necesita al menos un número.")
     return mean(numeros)
 
@@ -31,14 +35,24 @@ def promedio(valores):
 def responder_promedio(texto):
     pedido = re.fullmatch(
         r"(?:¿)?(?:(?:calcula(?:me|r)?|dame|cu[aá]l es) )?(?:el |la )?"
-        r"(?:promedio|media aritm[eé]tica)\s*(?:de\s*)?:?\s*(\[.*\])[.?!\s]*",
+        r"(?:promedio|media aritm[eé]tica)\s*(?:de\s*)?:?\s*(?P<lista>\[.*\])"
+        r"(?P<omitir>\s*,?\s*(?:omite|omitiendo|ignora|ignorando|sin contar) "
+        r"(?:los )?(?:valores )?nulos(?: y (?:di|indica|cuenta|informa) cu[aá]ntos "
+        r"(?:omitiste|se omitieron|quedaron fuera))?)?[.?!\s]*",
         texto, re.I | re.S)
     if pedido:
         try:
-            valores = json.loads(pedido[1], parse_int=Decimal, parse_float=Decimal, parse_constant=Decimal)
+            valores = json.loads(pedido["lista"], parse_int=Decimal, parse_float=Decimal, parse_constant=Decimal)
         except (ValueError, DecimalException, RecursionError):
             return 'Escribe una lista entre corchetes, con los valores separados por comas y los decimales con punto.'
         try:
+            if pedido["omitir"]:
+                omitidos = valores.count(None)
+                usados = len(valores) - omitidos
+                if not usados:
+                    return f"No quedan números para calcular el promedio. Nulos omitidos: {omitidos}."
+                resultado = promedio(valores, omitir_nulos=True)
+                return f"El promedio es {resultado}. Valores usados: {usados}. Nulos omitidos: {omitidos}."
             resultado = promedio(valores)
         except ValueError as error:
             return str(error)

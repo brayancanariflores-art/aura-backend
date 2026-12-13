@@ -101,6 +101,20 @@ class ChatPrivado(unittest.TestCase):
                 promedio([10, 'ausente', 20])
             modelo.assert_not_called()
 
+    def test_promedio_omite_solo_nulos_con_permiso(self):
+        from promedio_chat import responder_promedio
+        for pedido, esperado in (
+                ('Calcula el promedio de [0, null, 8, null], omite los nulos y di cuántos quedaron fuera.',
+                 'El promedio es 4. Valores usados: 2. Nulos omitidos: 2.'),
+                ('Promedio de [null, null] sin contar los nulos',
+                 'No quedan números para calcular el promedio. Nulos omitidos: 2.'),
+                ('Promedio de [null, 3, false] omitiendo los nulos', 'posición 3'),
+                ('Promedio de [null, 3]', 'posición 1'),
+                ('Promedio de [1, 2] omitiendo los nulos', 'Nulos omitidos: 0.')):
+            with self.subTest(pedido=pedido):
+                self.assertIn(esperado, responder_promedio(pedido) or '')
+        self.assertIsNone(responder_promedio('Promedio de [1, null] reemplazando nulos por cero'))
+
     def test_promedio_personalizado_con_pruebas(self):
         import subprocess
         import sys
@@ -111,7 +125,7 @@ class ChatPrivado(unittest.TestCase):
             r = self.chat.post('/chat', headers=self.headers, json={'texto': pedido, 'progresivo': True})
         self.assertEqual(r.status_code, 200)
         modulo = r.json()['respuesta'].split('```python\n')[1].split('```')[0]
-        self.assertIn('def media_lote(valores):', modulo)
+        self.assertIn('def media_lote(valores, *, omitir_nulos=False):', modulo)
         with TemporaryDirectory() as carpeta:
             archivo = Path(carpeta) / 'ejemplo.py'
             archivo.write_text(modulo, encoding='utf-8')
