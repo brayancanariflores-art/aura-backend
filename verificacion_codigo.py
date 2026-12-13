@@ -126,6 +126,20 @@ def reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado):
     return candidata, verificada
 
 
+def reparar_fragmento(pedido, cliente, modelo):
+    if re.match(r"^(?:aura[, :]*)?repara (?:este |el )?(?:c[oó]digo|fragmento|m[oó]dulo) python\b",
+                pedido.strip(), re.I):
+        bloque = re.fullmatch(r"[^\n`]*\n(`{3,})(?:python|py|python3)?[ \t]*\r?\n(.+?)^\1[ \t]*",
+                              pedido.strip(), re.I | re.M | re.S)
+        if not bloque:
+            return {"respuesta": "Incluye el módulo en un bloque Python delimitado para comprobarlo."}
+        fuente = bloque[2]
+        resultado = comprobar_compilacion(fuente)
+        fuente, resultado = reparar_con_modelo(cliente, modelo, [{"role": "user", "content": "Repara la sintaxis del módulo adjunto."}], fuente, resultado)
+        return adjuntar_modulo(fuente, resultado)
+    return None
+
+
 def generar_python_verificado(cliente, modelo, mensajes):
     instrucciones = {
         "role": "system",
@@ -150,7 +164,10 @@ def generar_python_verificado(cliente, modelo, mensajes):
 
     resultado = comprobar_compilacion(fuente)
     fuente, resultado = recuperar_dos_puntos(fuente, resultado)
-    fuente, resultado = reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado)
+    return adjuntar_modulo(fuente, resultado)
+
+
+def adjuntar_modulo(fuente, resultado):
     # Mantén literales con acentos graves dentro del bloque de código.
     longitud = max((len(marca) for marca in re.findall(r"`+", fuente)), default=0)
     cerca = "`" * max(3, longitud + 1)

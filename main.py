@@ -79,8 +79,8 @@ if ai_client is None:
 
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
-from verificacion_codigo import generar_python_verificado, pide_python_verificado, verificar_fragmento
-from espacio_chat import ConflictoDeEnvio, espacio_persistente, plan_espacio, resolver_espacio
+from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
+from espacio_chat import ConflictoDeEnvio, evidencia_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -3916,7 +3916,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     if not pregunta:
         raise HTTPException(status_code=422, detail="El campo texto no puede estar vacio")
     cabecera, salto, cuerpo = pregunta.partition("\n")
-    orden = re.fullmatch(r"(Retomar espacio de trabajo|Espacio de trabajo) de (.{2,100})",
+    orden = re.fullmatch(r"(Retomar espacio de trabajo|Estado del espacio de trabajo|Plan revisado del espacio de trabajo|Espacio de trabajo) de (.{2,100})",
                          cabecera, re.IGNORECASE)
     nombre = peticion.espacio_proyecto
     if orden:
@@ -3925,13 +3925,22 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         nombre = orden[2]
         pregunta = orden[1] + salto + cuerpo
     retomar = pregunta.casefold() == 'retomar espacio de trabajo'
-    if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar:
+    consultar = pregunta.casefold() == 'estado del espacio de trabajo'
+    planificar = pregunta.casefold() == 'plan revisado del espacio de trabajo'
+    if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar or consultar or planificar:
         proyecto = proyecto_validado(nombre) if nombre else None
         if not proyecto:
             raise HTTPException(422, "Indica un proyecto registrado para guardar o retomar su espacio")
         mision = peticion.espacio_mision or ''
         if mision and cargar_mision_agente(mision)['proyecto'] != proyecto:
             raise HTTPException(404, "Mision no encontrada")
+        if consultar or planificar:
+            if planificar:
+                respuesta = _plan_revisado_chat(f'Plan revisado para {proyecto}', mision=mision)
+            else:
+                respuesta = evidencia_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision)
+                respuesta = respuesta or 'Todavía no hay una revisión guardada en este espacio.'
+            return {'respuesta': respuesta, 'espacio_proyecto': proyecto}
         plan = None if retomar else plan_espacio(pregunta)
         if not retomar and not isinstance(plan, list):
             raise HTTPException(422, (plan or {}).get('respuesta', 'Indica los bloques que quieres revisar'))
@@ -3946,6 +3955,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", espacio["respuesta"])
         return espacio
+    reparacion = reparar_fragmento(pregunta, ai_client, MODEL)
+    if reparacion is not None:
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", reparacion["respuesta"])
+        return reparacion
     media = responder_promedio(pregunta)
     if media is not None:
         guardar_en_historial("user", pregunta)
@@ -4515,14 +4529,17 @@ def _consultar_ultima_revision_chat(pregunta_normalizada, ahora):
             f'{momento} quedó {etiqueta}.')
 
 
-def _plan_revisado_chat(pregunta):
+def _plan_revisado_chat(pregunta, *, mision=''):
     """Un único ciclo a petición del usuario, sin ejecutar ni modificar tareas."""
     if len(pregunta) > 500:
         return "Resume el objetivo del plan en un máximo de 500 caracteres."
     proyecto = proyecto_explicito(pregunta)
     if not proyecto:
         return "Indica un solo proyecto registrado para preparar el plan revisado."
+    resumen = evidencia_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision)
     tareas = listar_tareas(proyecto, None)
+    if not tareas and resumen:
+        return resumen + '\nPara preparar un plan con referencias a tareas, indica una tarea registrada.'
     if not tareas:
         return f"No hay tareas registradas en {proyecto}. ¿Qué tarea quieres tomar como punto de partida?"
     objetivo = normalizar_recuerdo(pregunta)
@@ -4534,6 +4551,10 @@ def _plan_revisado_chat(pregunta):
     token = _limite_plan_chat.set(monotonic() + 37)
     try:
         _, contexto = _seleccionar_experiencias(autonomia_lecciones(proyecto))
+        if resumen:
+            experiencias = json.loads(contexto)
+            experiencias['revision_del_espacio'] = resumen
+            contexto = json.dumps(experiencias, ensure_ascii=False)
         ciclo = _revisar_ciclo_cognitivo(PeticionCicloCognitivo(
             proyecto=proyecto, objetivo=pregunta, max_pasos=4, iteraciones=1),
             experiencias=contexto, opciones_chat=cantidad)
@@ -4552,6 +4573,8 @@ def _plan_revisado_chat(pregunta):
     salida = [f"Plan propuesto para {proyecto}. No ejecuté ninguna tarea.",
               f"El registro muestra {evidencia['pendientes']} tareas pendientes y "
               f"{evidencia['completadas']} completadas. Las prioridades son propuestas."]
+    if resumen:
+        salida.append(resumen)
     sin_resultado = revision_chat.pasos_sin_resultado(plan, normalizar_recuerdo)
     for paso in plan["pasos"]:
         deps = ", ".join(str(i + 1) for i in paso["dependencias_indices"])

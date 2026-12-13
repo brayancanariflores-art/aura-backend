@@ -230,6 +230,37 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(usados[:2], ['Dato de muestra'] * 2)
             self.assertIn('pendiente', usados[4])
 
+    def test_plan_y_estado_leen_solo_evidencia_del_espacio(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        proyecto = 'Proyecto Centinela'
+        def enviar(texto, **campos):
+            return self.chat.post('/chat', headers=self.headers, json=dict(texto=texto, **campos))
+        enviar('Espacio de trabajo de Estrella Azul\n```latex\nx^2\n```')
+        original = espacio_chat.revisar_bloque
+        def detener(formato, texto):
+            if formato == 'latex':
+                raise InterruptedError('interrupción de ensayo')
+            return original(formato, texto)
+        with patch.object(espacio_chat, 'revisar_bloque', side_effect=detener):
+            with self.assertRaises(InterruptedError):
+                enviar('Espacio de trabajo de Proyecto Centinela\n```csv\nPrivado,Valor\nA,1\n```\n```latex\nx\n```')
+        self.servicio.entradas.clear()
+        with patch.object(espacio_chat, 'revisar_bloque', side_effect=AssertionError('Reejecución')):
+            estado = enviar('Estado del espacio de trabajo de Proyecto Centinela').json()
+            self.assertIn('estructura de la tabla', estado['respuesta'])
+            self.assertIn('pendiente', estado['respuesta'])
+            self.assertFalse(self.servicio.entradas)
+            respuesta = enviar('Plan revisado para ' + proyecto).json()['respuesta']
+            self.assertIn('estructura de la tabla', respuesta)
+            self.assertEqual(len(self.servicio.entradas), 3)
+            for entrada in self.servicio.entradas:
+                evidencia = json.loads(entrada['experiencias_reportadas'])['revision_del_espacio']
+                self.assertIn('pendiente', evidencia)
+                self.assertNotIn('Privado', evidencia)
+                self.assertNotIn('Fórmula presentada', evidencia)
+
     def test_espacio_retoma_desde_el_primer_bloque_pendiente(self):
         import espacio_chat
         carpeta = self.enterContext(TemporaryDirectory())
