@@ -110,8 +110,40 @@ def presentar_formula(texto):
     return dict(tipo='formula', fuente=texto, estado='presentada', detalle='Fórmula para visualizar.')
 
 
+def revisar_dependencias(texto):
+    """Cada línea es un paso o una relación requisito -> paso."""
+    requisitos = {}
+    lineas = [linea.strip() for linea in texto.splitlines() if linea.strip()]
+    if not 1 <= len(lineas) <= 64:
+        raise ValueError('Incluye entre 1 y 64 líneas de dependencias.')
+    for numero, linea in enumerate(lineas, 1):
+        pasos = [nombre.strip() for nombre in linea.split('->')]
+        if len(pasos) > 2 or any(not nombre or len(nombre) > 80 for nombre in pasos):
+            raise ValueError(f'Línea {numero}: indica un paso o una relación A -> B, con hasta 80 caracteres por nombre.')
+        for paso in pasos:
+            requisitos.setdefault(paso, [])
+        if len(requisitos) > 32:
+            raise ValueError('El diagrama admite hasta 32 pasos.')
+        if len(pasos) == 2 and pasos[0] not in requisitos[pasos[1]]:
+            requisitos[pasos[1]].append(pasos[0])
+
+    etapas = []
+    ordenados = set()
+    while len(ordenados) < len(requisitos):
+        listos = [paso for paso, previos in requisitos.items()
+                  if paso not in ordenados and all(previo in ordenados for previo in previos)]
+        if not listos:
+            raise ValueError('Hay un ciclo entre los requisitos. Corrige las relaciones circulares.')
+        etapas.append(listos)
+        ordenados.update(listos)
+    detalle = (f'Dependencias comprobadas: {len(requisitos)} pasos en {len(etapas)} etapas. '
+               'El orden propuesto no acredita ejecución.')
+    return dict(tipo='dependencias', estado='orden_comprobado', dependencias=requisitos, etapas=etapas,
+                detalle=detalle)
+
+
 HERRAMIENTAS = {'json': leer_json, 'csv': leer_delimitado, 'python': revisar_python, 'latex': presentar_formula,
-                'jsonl': leer_jsonl, 'markdown': leer_markdown}
+                'jsonl': leer_jsonl, 'markdown': leer_markdown, 'dependencias': revisar_dependencias}
 ALIAS = {'tsv': 'csv', 'py': 'python', 'tex': 'latex', 'ndjson': 'jsonl', 'md': 'markdown'}
 
 
@@ -300,6 +332,10 @@ def estado_del_espacio(ruta, proyecto, mision=''):
                     detalle = ' '.join(f"{nombre}: {'cumple' if cumple else 'requiere corrección'}."
                                        for clave, nombre in etiquetas.items()
                                        if isinstance(cumple := r['comprobaciones'].get(clave), bool))
+                if r['tipo'] == 'dependencias' and r['estado'] == 'orden_comprobado':
+                    etapas = r['etapas']
+                    detalle = (f'Orden comprobado: {len(etapas)} etapas, {len(etapas[0])} pasos iniciales '
+                               'sin requisitos previos. Falta verificar la ejecución de cada paso.')
                 if r.get('intentos_previos') and r.get('herramienta') in HERRAMIENTAS:
                     detalle += f" La herramienta {r['herramienta']} obtuvo el resultado tras cambiar de lector."
             pasos.append(f'Bloque {indice + 1}: {detalle}')

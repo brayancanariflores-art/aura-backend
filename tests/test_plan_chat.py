@@ -436,6 +436,24 @@ class ChatPrivado(unittest.TestCase):
         self.assertIn('Cantidad de filas: cumple', enviar('Estado del espacio de trabajo').json()['respuesta'])
         modelo.assert_not_called()
 
+    def test_plan_de_dependencias_detecta_ciclo_y_revisa_la_correccion(self):
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'}).json()
+        fallo = enviar('Espacio de trabajo\n```dependencias\nUno -> Dos\nDos -> Uno\n```')
+        self.assertIn('ciclo', fallo['espacio'][0]['detalle'])
+        estado = enviar('Estado del espacio de trabajo')['revision_espacio']
+        self.assertEqual(estado['accion'], 'corregir')
+        revisada = enviar('Corregir bloque 1 de ' + estado['id'] +
+                          '\nUno -> Tres\nDos -> Tres\nTres -> Cuatro')
+        grafo = revisada['espacio'][0]
+        self.assertEqual(grafo['etapas'], [['Uno', 'Dos'], ['Tres'], ['Cuatro']])
+        self.assertEqual(grafo['dependencias']['Tres'], ['Uno', 'Dos'])
+        self.assertEqual(enviar('Retomar espacio de trabajo')['espacio'][0], grafo)
+        resumen = enviar('Estado del espacio de trabajo')['respuesta']
+        self.assertIn('2 pasos iniciales', resumen)
+        self.assertNotIn('Uno', resumen)
+
     def test_espacio_revisa_bloques_con_herramientas_locales(self):
         texto = ("Espacio de trabajo\n```csv\nSerie;Valor\nA;2\nB;5\n```\n"
                  "```python\nprint(\n```\n```latex\nx^2\n```")
