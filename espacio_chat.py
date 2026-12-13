@@ -26,8 +26,7 @@ def objeto_sin_duplicados(pares):
     return objeto
 
 
-def leer_json(texto):
-    registros = json.loads(texto, object_pairs_hook=objeto_sin_duplicados)
+def tabla_de_objetos(registros):
     if not isinstance(registros, list) or not registros or not all(isinstance(r, dict) for r in registros):
         raise ValueError('Se necesita una lista de objetos JSON.')
     claves = list(registros[0])
@@ -35,6 +34,60 @@ def leer_json(texto):
         raise ValueError('Los objetos tienen campos distintos.')
     return tabla(claves, [[v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
                           for v in (r[k] for k in claves)] for r in registros])
+
+
+def leer_json(texto):
+    return tabla_de_objetos(json.loads(texto, object_pairs_hook=objeto_sin_duplicados))
+
+
+def leer_jsonl(texto):
+    registros = []
+    for numero, linea in enumerate(io.StringIO(texto), 1):
+        if not linea.strip():
+            continue
+        if len(registros) == 100:
+            raise ValueError('Se admiten hasta 100 registros por bloque.')
+        try:
+            objeto = json.loads(linea, object_pairs_hook=objeto_sin_duplicados)
+            if not isinstance(objeto, dict):
+                raise ValueError('Se esperaba un objeto.')
+        except ValueError as error:
+            raise ValueError(f'Revisa el registro de la línea {numero}. {error}') from None
+        registros.append(objeto)
+    return tabla_de_objetos(registros)
+
+
+def celdas_markdown(linea):
+    # Una barra vertical escapada pertenece a la celda, también entre acentos graves.
+    celdas = ['']
+    linea = linea.strip()
+    caracteres = iter(linea)
+    for c in caracteres:
+        if c == '\\':
+            siguiente = next(caracteres, '')
+            celdas[-1] += siguiente if siguiente in ('|', '\\') else c + siguiente
+        elif c == '|':
+            celdas.append('')
+        else:
+            celdas[-1] += c
+    if len(celdas) == 1:
+        raise ValueError('La fila Markdown debe contener separadores verticales.')
+    if linea.startswith('|'):
+        celdas.pop(0)
+    if celdas and celdas[-1] == '':
+        celdas.pop()
+    return [valor.strip() for valor in celdas]
+
+
+def leer_markdown(texto):
+    lineas = texto.strip().splitlines()
+    if not 3 <= len(lineas) <= 102:
+        raise ValueError('Incluye una cabecera, una línea de separación y entre 1 y 100 filas.')
+    cabeceras = celdas_markdown(lineas[0])
+    separadores = celdas_markdown(lineas[1])
+    if len(cabeceras) != len(separadores) or not all(re.fullmatch(r':?-+:?', s) for s in separadores):
+        raise ValueError('La línea de separación Markdown debe corresponder a las columnas.')
+    return tabla(cabeceras, [celdas_markdown(linea) for linea in lineas[2:]])
 
 
 def leer_delimitado(texto):
@@ -56,8 +109,9 @@ def presentar_formula(texto):
     return dict(tipo='formula', fuente=texto, estado='presentada', detalle='Fórmula para visualizar.')
 
 
-HERRAMIENTAS = {'json': leer_json, 'csv': leer_delimitado, 'python': revisar_python, 'latex': presentar_formula}
-ALIAS = {'tsv': 'csv', 'py': 'python', 'tex': 'latex'}
+HERRAMIENTAS = {'json': leer_json, 'csv': leer_delimitado, 'python': revisar_python, 'latex': presentar_formula,
+                'jsonl': leer_jsonl, 'markdown': leer_markdown}
+ALIAS = {'tsv': 'csv', 'py': 'python', 'tex': 'latex', 'ndjson': 'jsonl', 'md': 'markdown'}
 
 
 def leer_criterios(texto):
@@ -103,16 +157,13 @@ def contrastar_tabla(resultado, reglas):
 
 def revisar_bloque(formato, texto, criterios=None):
     formato = ALIAS.get(formato, formato)
-    # Con formato explícito se respeta el significado indicado. Solo en automático
-    # se revisa el plan tras un diagnóstico, probando otro lector de datos.
-    if formato:
-        plan = [formato]
-    elif texto.lstrip().startswith(('[', '{')):
-        plan = ['json']
-    else:
-        plan = ['json', 'csv']
+    lineas = texto.strip().splitlines()
+    parece_markdown = (len(lineas) >= 2 and '|' in lineas[1]
+                       and re.fullmatch(r'[ |:\t-]+', lineas[1]) and '-' in lineas[1])
+    nombre = formato or ('markdown' if parece_markdown else 'json')
     intentos = []
-    for nombre in plan:
+    # El diagnóstico puede cambiar el lector una vez; un formato explícito es vinculante.
+    for _ in range(2):
         herramienta = HERRAMIENTAS.get(nombre)
         if herramienta is None:
             break
@@ -120,6 +171,15 @@ def revisar_bloque(formato, texto, criterios=None):
             resultado = herramienta(texto)
         except (ValueError, csv.Error, RecursionError) as error:
             intentos.append({'herramienta': nombre, 'detalle': str(error)[:180]})
+            if formato or nombre != 'json' or not isinstance(error, json.JSONDecodeError):
+                break
+            if texto.lstrip().startswith('{') and error.msg == 'Extra data' and error.lineno > 1:
+                intentos[-1]['detalle'] = f'Hay otro registro a partir de la línea {error.lineno}.'
+                nombre = 'jsonl'
+            elif not texto.lstrip().startswith(('[', '{')):
+                nombre = 'csv'
+            else:
+                break
             continue
         if criterios:
             contrastar_tabla(resultado, criterios)
@@ -146,7 +206,7 @@ def plan_espacio(pregunta):
                 return {'respuesta': 'Usa hasta cuatro bloques delimitados con tres acentos graves.'}
             formato = bloque[1].lower()
             if formato == 'criterios-tabla':
-                if not bloques or len(bloques[-1]) != 2 or bloques[-1][0] not in ('', 'csv', 'tsv', 'json'):
+                if not bloques or len(bloques[-1]) != 2 or bloques[-1][0] not in ('', 'csv', 'tsv', 'json', 'jsonl', 'ndjson', 'markdown', 'md'):
                     return {'respuesta': 'Coloca un solo bloque criterios-tabla después de la tabla que quieras verificar.'}
                 try:
                     reglas = leer_criterios(bloque[2])
