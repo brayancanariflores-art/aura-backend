@@ -1,5 +1,7 @@
 """Media aritmética para listas explícitas y para ejemplos de programación."""
+import builtins
 import inspect
+import keyword
 import json
 import re
 from decimal import Decimal, DecimalException
@@ -41,10 +43,33 @@ def responder_promedio(texto):
         except ValueError as error:
             return str(error)
         return f"El promedio es {resultado} ({len(valores)} valores)."
-    if re.fullmatch(
-            r"(?:escribe|genera|implementa|crea) una funci[oó]n (?:en |de )?python "
-            r"(?:para calcular|que calcule) (?:el promedio|la media aritm[eé]tica) "
-            r"de una lista(?: de n[uú]meros)?[.!]?", texto, re.I):
-        return ("La función devuelve la media como Decimal. Si encuentra un dato inválido, "
-                "indica su posición.\n\n```python\n" + inspect.getsource(promedio) + "```")
-    return None
+    funcion = re.fullmatch(
+        r"(?:escribe|genera|implementa|crea) una funci[oó]n (?:en |de )?python "
+        r"(?:(?:llamada|con el nombre) (`?)(?P<nombre>(?a:[a-z_][a-z0-9_]*))\1 )?"
+        r"(?:para calcular|que calcule) (?:el promedio|la media aritm[eé]tica) "
+        r"de una lista(?: de n[uú]meros)?"
+        r"(?P<pruebas>(?:,? (?:y (?:a[nñ]ade|agrega|genera|escribe|incluye)|con) "
+        r"(?:pruebas(?: unitarias)?|tests)))?[.!]?", texto, re.I)
+    if not funcion:
+        return None
+    nombre = funcion["nombre"] or "promedio"
+    if keyword.iskeyword(nombre) or hasattr(builtins, nombre) or nombre.startswith("__"):
+        return None
+    codigo = inspect.getsource(promedio).replace("def promedio(", f"def {nombre}(", 1)
+    descripcion = "La función devuelve la media como Decimal. Si encuentra un dato inválido, indica su posición."
+    if funcion["pruebas"]:
+        codigo += f'''\n\n__test__ = {{"entradas": """
+>>> {nombre}([10, 20])
+Decimal('15')
+>>> {nombre}([10, "ausente", 20])
+Traceback (most recent call last):
+...
+ValueError: Se necesita un número en la posición 2.
+>>> {nombre}([])
+Traceback (most recent call last):
+...
+ValueError: La lista está vacía. Se necesita al menos un número.
+"""}}
+'''
+        descripcion += " Guarda el módulo como ejemplo.py y ejecuta python -m doctest -v ejemplo.py para probarlo."
+    return descripcion + "\n\n```python\n" + codigo + "```"
