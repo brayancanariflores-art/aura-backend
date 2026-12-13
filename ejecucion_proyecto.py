@@ -121,6 +121,8 @@ class Ejecuciones:
             dato = {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None}
         evidencia = {**afirmacion, 'paso': indice + 1, 'veredicto': dato['veredicto'],
                      'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
+        if dato.get('motivo'):
+            evidencia['motivo'] = dato['motivo']
         if dato['veredicto'] != 'verificada':
             self._registrar(db, fila, 'bloqueada', indice, 'requiere_revision', evidencia)
             return
