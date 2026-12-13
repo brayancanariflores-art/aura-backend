@@ -177,6 +177,24 @@ class Integracion(unittest.TestCase):
             e['TASK_DB'] = str(ausente)
         self.assertFalse(ausente.exists())
 
+    def test_estado_ilegible_identifica_la_tarea_en_revision(self):
+        e = self.env
+        p = self.reporte_tarea()
+        tid = p.afirmacion_tarea.tarea_id
+        e['agente_registrar_resultado'](p)
+        with e['conectar_tareas']() as db:
+            db.execute('UPDATE tareas SET estado=? WHERE id=?', (b'ilegible', tid))
+        e['autonomia_ejecutar_ciclo'](self.oid)
+        esperado = {'tarea_id': tid, 'motivo': 'estado_registrado_no_reconocido',
+                    'veredicto': 'registro_no_disponible'}
+        for entrada in self.inputs + self.auditorias:
+            dato, = json.loads(entrada['experiencias_reportadas'])['resultados_previos']
+            self.assertEqual(dato, {'contraste_tarea': esperado})
+        paso = self.seguimiento(p)
+        self.assertEqual(paso['contraste_tarea']['motivo'], esperado['motivo'])
+        self.assertFalse(paso['verificacion_independiente'])
+        self.assertFalse(paso['ejecutado_por_agente'])
+
     def test_contraste_actual_no_certifica_ejecucion_ni_resultado(self):
         e = self.env
         p = self.reporte_tarea()

@@ -4712,6 +4712,8 @@ def _contrastar_tareas(proyecto, afirmaciones):
                 salida[indice] = {
                     **validas[indice], 'veredicto': dato['veredicto'],
                     'estado_actual': (dato['evidencia_sqlite'] or {}).get('estado')}
+                if 'motivo' in dato:
+                    salida[indice]['motivo'] = dato['motivo']
     return salida
 
 
@@ -5117,7 +5119,10 @@ def _seleccionar_experiencias(lecciones):
             continue
         contraste = dato.get('contraste_tarea')
         if contraste and contraste['veredicto'] != 'verificada':
-            if contraste['veredicto'] != 'contradicha_por_sqlite':
+            if (contraste['veredicto'] == 'registro_no_disponible'
+                    and contraste.get('motivo') == 'estado_registrado_no_reconocido'):
+                contraste = {k: contraste[k] for k in ('veredicto', 'motivo', 'tarea_id')}
+            elif contraste['veredicto'] != 'contradicha_por_sqlite':
                 contraste = {'veredicto': contraste['veredicto']}
             alertas.append({'contraste_tarea': contraste})
         else:
