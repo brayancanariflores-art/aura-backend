@@ -79,7 +79,7 @@ if ai_client is None:
 
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
-from verificacion_codigo import generar_python_verificado, pide_python_verificado, verificar_fragmento
+from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
 from espacio_chat import ConflictoDeEnvio, evidencia_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
@@ -3955,6 +3955,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", espacio["respuesta"])
         return espacio
+    reparacion = reparar_fragmento(pregunta, ai_client, MODEL)
+    if reparacion is not None:
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", reparacion["respuesta"])
+        return reparacion
     media = responder_promedio(pregunta)
     if media is not None:
         guardar_en_historial("user", pregunta)
