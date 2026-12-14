@@ -340,12 +340,14 @@ def recuperar_espacios(ruta):
             logging.getLogger(__name__).warning('No se pudo recuperar una revisión local pendiente.')
 
 
-def vincular_pasos(diagrama, tareas):
+def resolver_vinculos(diagrama, tareas, consultar=()):
+    """Resuelve referencias únicas y diagnostica solo las tareas solicitadas."""
     por_id = {t['id']: t for t in tareas}
     por_nombre = {}
     for tarea in tareas:
         por_nombre.setdefault(tarea['descripcion'].strip().casefold(), []).append(tarea)
 
+    motivos = {tid: 'ausente' if tid in por_id else 'sin_registro' for tid in consultar}
     vinculadas = {}
     for nombre in diagrama['dependencias']:
         if nombre in por_id:
@@ -354,9 +356,25 @@ def vincular_pasos(diagrama, tareas):
             candidatas = por_nombre.get(nombre.strip().casefold(), [])
             if len(candidatas) == 1:
                 vinculadas[nombre] = candidatas[0]
+            elif candidatas:
+                for tarea in candidatas:
+                    if tarea['id'] in motivos:
+                        motivos[tarea['id']] = 'nombre_ambiguo'
     # Un mismo registro no puede representar dos pasos diferentes.
     ids = [t['id'] for t in vinculadas.values()]
-    return {n: t for n, t in vinculadas.items() if ids.count(t['id']) == 1}
+    unicas = {}
+    for nombre, tarea in vinculadas.items():
+        tid = tarea['id']
+        if ids.count(tid) == 1:
+            unicas[nombre] = tarea
+            motivos.pop(tid, None)
+        elif tid in motivos:
+            motivos[tid] = 'varios_nodos'
+    return unicas, motivos
+
+
+def vincular_pasos(diagrama, tareas):
+    return resolver_vinculos(diagrama, tareas)[0]
 
 
 def evaluar_requisitos(diagrama, vinculadas):
