@@ -290,7 +290,52 @@ def recuperar_espacios(ruta):
             logging.getLogger(__name__).warning('No se pudo recuperar una revisión local pendiente.')
 
 
-def estado_del_espacio(ruta, proyecto, mision=''):
+def contrastar_dependencias(diagrama, tareas, *, mostrar_nombres=False):
+    por_id = {t['id']: t for t in tareas}
+    por_nombre = {}
+    for tarea in tareas:
+        por_nombre.setdefault(tarea['descripcion'].strip().casefold(), []).append(tarea)
+
+    vinculadas = {}
+    for nombre in diagrama['dependencias']:
+        if nombre in por_id:
+            vinculadas[nombre] = por_id[nombre]
+        else:
+            candidatas = por_nombre.get(nombre.strip().casefold(), [])
+            if len(candidatas) == 1:
+                vinculadas[nombre] = candidatas[0]
+    # Un mismo registro no puede representar dos pasos diferentes.
+    ids = [t['id'] for t in vinculadas.values()]
+    vinculadas = {n: t for n, t in vinculadas.items() if ids.count(t['id']) == 1}
+    cumplidos = set()
+    disponibles, esperan, inconsistentes = [], [], []
+    for etapa in diagrama['etapas']:
+        for nombre in etapa:
+            tarea = vinculadas.get(nombre)
+            if not tarea:
+                continue
+            requisitos_cumplidos = all(p in cumplidos for p in diagrama['dependencias'][nombre])
+            if requisitos_cumplidos and tarea['estado'] == 'completada':
+                cumplidos.add(nombre)
+            elif tarea['estado'] == 'completada':
+                inconsistentes.append(tarea['id'])
+            elif tarea['estado'] == 'pendiente':
+                referencia = tarea['id']
+                if mostrar_nombres:
+                    referencia += ' (' + tarea['descripcion'] + ')'
+                (disponibles if requisitos_cumplidos else esperan).append(referencia)
+    lineas = ['Disponibles según el registro: ' + (', '.join(disponibles) or 'ninguna') + '.']
+    if esperan:
+        lineas.append('Esperan requisitos: ' + ', '.join(esperan) + '.')
+    if inconsistentes:
+        lineas.append('Figuran completadas con requisitos sin acreditar: ' + ', '.join(inconsistentes) + '.')
+    faltan = len(diagrama['dependencias']) - len(vinculadas)
+    if faltan:
+        lineas.append(f'Pasos sin vínculo único: {faltan}. Usa el ID o la descripción única de la tarea del proyecto.')
+    return ' '.join(lineas)
+
+
+def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_nombres=False):
     """Instantánea de la última revisión del ámbito, sin reanudar ni transmitir contenido."""
     if not ruta.is_file():
         return {}
@@ -317,6 +362,7 @@ def estado_del_espacio(ruta, proyecto, mision=''):
         }
         pasos = []
         corregir = []
+        tareas = None
         for indice in range(total):
             if indice >= len(resultados):
                 detalle = 'Comprobación pendiente. Retoma la revisión para continuar.'
@@ -336,6 +382,10 @@ def estado_del_espacio(ruta, proyecto, mision=''):
                     etapas = r['etapas']
                     detalle = (f'Orden comprobado: {len(etapas)} etapas, {len(etapas[0])} pasos iniciales '
                                'sin requisitos previos. Falta verificar la ejecución de cada paso.')
+                    if leer_tareas is not None:
+                        if tareas is None:
+                            tareas = leer_tareas(proyecto, None)
+                        detalle += ' ' + contrastar_dependencias(r, tareas, mostrar_nombres=mostrar_nombres)
                 if r.get('intentos_previos') and r.get('herramienta') in HERRAMIENTAS:
                     detalle += f" La herramienta {r['herramienta']} obtuvo el resultado tras cambiar de lector."
             pasos.append(f'Bloque {indice + 1}: {detalle}')

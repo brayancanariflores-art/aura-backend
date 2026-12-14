@@ -81,7 +81,7 @@ if ai_client is None:
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
-from espacio_chat import ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, evidencia_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
+from espacio_chat import ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -3942,7 +3942,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         if peticion.espacio_recuperacion and (not peticion.espacio_envio or retomar or consultar or planificar or bloque):
             raise HTTPException(422, 'Autoriza la recuperación al enviar una revisión identificada.')
         if consultar or planificar:
-            estado = estado_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision)
+            estado = estado_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision,
+                                       leer_tareas=listar_tareas, mostrar_nombres=consultar)
             if planificar:
                 estado['respuesta'] = _plan_revisado_chat(f'Plan revisado para {proyecto}', mision=mision,
                                                          estado_espacio=estado)
@@ -4555,9 +4556,11 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
     proyecto = proyecto_explicito(pregunta)
     if not proyecto:
         return "Indica un solo proyecto registrado para preparar el plan revisado."
-    resumen = (estado_espacio.get('respuesta') if estado_espacio is not None else
-               evidencia_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision))
     tareas = listar_tareas(proyecto, None)
+    if estado_espacio is None:
+        estado_espacio = estado_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision,
+                                            leer_tareas=lambda *_: tareas)
+    resumen = estado_espacio.get('respuesta')
     if not tareas and resumen:
         return resumen + '\nPara preparar un plan con referencias a tareas, indica una tarea registrada.'
     if not tareas:
