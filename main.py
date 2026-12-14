@@ -4036,7 +4036,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     consultar = pregunta.casefold() == 'estado del espacio de trabajo'
     planificar = pregunta.casefold() == 'plan revisado del espacio de trabajo'
     orden_correccion, _, fuente = pregunta.partition('\n')
-    bloque = re.fullmatch(r'Corregir bloque ([1-4]) de (r-)?([0-9a-fA-F-]{36})', orden_correccion, re.I)
+    bloque = re.fullmatch(r'(Corregir bloque|Detectar formato del bloque) ([1-4]) de (r-)?([0-9a-fA-F-]{36})', orden_correccion, re.I)
     if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar or consultar or planificar or bloque or peticion.espacio_recuperacion:
         proyecto = proyecto_validado(nombre) if nombre else None
         if not proyecto:
@@ -4057,12 +4057,15 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         correccion = None
         if bloque:
             try:
-                origen = (bloque[2] or '').lower() + str(uuid.UUID(bloque[3]))
+                origen = (bloque[3] or '').lower() + str(uuid.UUID(bloque[4]))
             except ValueError:
                 raise HTTPException(422, "Identificador de revisión inválido")
-            if not fuente.strip():
+            detectar = bloque[1].casefold().startswith('detectar')
+            if detectar and fuente.strip():
+                raise HTTPException(422, "La detección utiliza el contenido guardado del bloque")
+            if not detectar and not fuente.strip():
                 raise HTTPException(422, "Incluye el contenido corregido del bloque")
-            correccion = (origen, int(bloque[1]), fuente)
+            correccion = (origen, int(bloque[2]), None if detectar else fuente)
         plan = None if retomar or correccion else plan_espacio(pregunta)
         if not retomar and not correccion and not isinstance(plan, list):
             raise HTTPException(422, (plan or {}).get('respuesta', 'Indica los bloques que quieres revisar'))

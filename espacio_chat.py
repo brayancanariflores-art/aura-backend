@@ -188,12 +188,35 @@ def contrastar_tabla(resultado, reglas):
     resultado['detalle'] = veredicto + ' ' + resultado['detalle']
 
 
+def parece_tabla_markdown(lineas):
+    return (len(lineas) >= 2 and '|' in lineas[1]
+            and re.fullmatch(r'[ |:\t-]+', lineas[1]) and '-' in lineas[1])
+
+
+def lector_alternativo(formato, texto):
+    formato = ALIAS.get(formato, formato)
+    if formato not in ('json', 'jsonl', 'csv', 'markdown'):
+        return None
+    lineas = texto.strip().splitlines()
+    if not lineas:
+        return None
+    if parece_tabla_markdown(lineas):
+        candidato = 'markdown'
+    elif lineas[0].startswith('['):
+        candidato = 'json'
+    elif lineas[0].startswith('{') and all(l.lstrip().startswith('{') for l in lineas if l.strip()):
+        candidato = 'jsonl'
+    elif len(lineas) > 1 and any(sep in lineas[0] and sep in lineas[1] for sep in (',', ';', '\t')):
+        candidato = 'csv'
+    else:
+        return None
+    return candidato if candidato != formato else None
+
+
 def revisar_bloque(formato, texto, criterios=None):
     formato = ALIAS.get(formato, formato)
     lineas = texto.strip().splitlines()
-    parece_markdown = (len(lineas) >= 2 and '|' in lineas[1]
-                       and re.fullmatch(r'[ |:\t-]+', lineas[1]) and '-' in lineas[1])
-    nombre = formato or ('markdown' if parece_markdown else 'json')
+    nombre = formato or ('markdown' if parece_tabla_markdown(lineas) else 'json')
     intentos = []
     # El diagnóstico puede cambiar el lector una vez; un formato explícito es vinculante.
     for _ in range(2):
@@ -217,8 +240,13 @@ def revisar_bloque(formato, texto, criterios=None):
         if criterios:
             contrastar_tabla(resultado, criterios)
         return {**resultado, 'herramienta': nombre, 'intentos_previos': intentos}
-    return dict(tipo='diagnostico', estado='requiere_revision', intentos_previos=intentos,
-                detalle=intentos[-1]['detalle'] if intentos else 'Formato sin herramienta local.')
+    resultado = dict(tipo='diagnostico', estado='requiere_revision', intentos_previos=intentos,
+                     detalle=intentos[-1]['detalle'] if intentos else 'Formato sin herramienta local.')
+    sugerido = lector_alternativo(formato, texto)
+    if sugerido:
+        resultado['lector_sugerido'] = sugerido
+        resultado['detalle'] += f' Puedes volver a comprobar el contenido con el lector {sugerido}.'
+    return resultado
 
 
 def plan_espacio(pregunta):
@@ -452,7 +480,13 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
     indice = numero - 1
     if resultados[indice]['estado'] not in ('requiere_revision', 'error_sintaxis', 'criterios_incumplidos'):
         raise ConflictoDeEnvio('El bloque elegido ya tiene un resultado sin errores pendientes.')
-    plan[indice][1] = fuente
+    if fuente is None:
+        sugerido = lector_alternativo(*plan[indice][:2])
+        if resultados[indice]['estado'] != 'requiere_revision' or not sugerido:
+            raise ConflictoDeEnvio('No hay otro lector de tabla aplicable a este bloque.')
+        plan[indice][0] = sugerido
+    else:
+        plan[indice][1] = fuente
     resultados[indice] = revisar_bloque(*plan[indice])
     db.execute("""INSERT INTO revisiones(proyecto,mision,envio,plan,resultados) VALUES(?,?,?,?,?)""",
                (proyecto, mision, destino, json.dumps(plan, ensure_ascii=False),
