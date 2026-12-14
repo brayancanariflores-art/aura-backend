@@ -709,23 +709,33 @@ class ChatPrivado(unittest.TestCase):
             'Bloque 2: filas exigidas de 2 a 1.'])
         self.assertEqual(actual['vinculos_pendientes'], [
             {'tarea_id': tareas[0], 'vinculada': True}, {'tarea_id': tareas[1], 'vinculada': False, 'motivo': 'ausente'}])
+        propuesta = actual['borrador_diagrama']
+        self.assertEqual(propuesta['revision'], nueva)
+        self.assertEqual(propuesta['tarea_id'], tareas[1])
+        self.assertEqual(set(propuesta['fuente'].splitlines()), {'Preparar muestra -> ' + tareas[0], ' -> '.join(tareas)})
         self.assertNotIn('revision_propuesta', actual)
         respuesta = chat('Plan revisado del espacio de trabajo')['respuesta']
+        self.assertIn(' -> '.join(tareas), respuesta)
         self.assertIn('Ausente del diagrama', respuesta)
         self.assertEqual(actual['vinculos_pendientes'][1]['motivo'], 'ausente')
         duplicada = self.aura.guardar_tarea(proyecto, 'Firmar GUÍA')['id']
         self.assertNotEqual(duplicada, tareas[1])
         ambigua = espacio('Firmar guía -> ' + tareas[0], 2)
         vigente = self.aura.verificar_estados_sqlite(proyecto, [{'tarea_id': tareas[1], 'estado_afirmado': 'pendiente',
-            'diagrama': {'bloque': 1, 'revision': ambigua}}])[0]
+            'diagrama': {'bloque': 1, 'revision': ambigua}, 'consultar_vinculos': tareas}])[0]
+        self.assertEqual(vigente['borrador_diagrama']['fuente'], ' -> '.join(reversed(tareas)))
         self.assertEqual((vigente['veredicto'], vigente['causa_vinculo']), ('registro_no_disponible', 'nombre_ambiguo'))
         ambiguas = motor.ultima_del_proyecto(proyecto, revisar_bloqueo=True)['comprobacion_actual']['vinculos_pendientes']
+        propuesta = motor.ultima_del_proyecto(proyecto, revisar_bloqueo=True)['comprobacion_actual']['borrador_diagrama']
+        self.assertEqual(propuesta['fuente'], ' -> '.join(reversed(tareas)))
         self.assertEqual(ambiguas[1]['motivo'], 'nombre_ambiguo')
         self.assertNotIn(duplicada, str(ambiguas))
         self.assertIn('Sustituye el nombre compartido por el ID', chat('Plan revisado del espacio de trabajo')['respuesta'])
         espacio('Comprobar tabla -> ' + tareas[0], 2)
         repetida = motor.ultima_del_proyecto(proyecto, revisar_bloqueo=True)['comprobacion_actual']['vinculos_pendientes']
         self.assertEqual(repetida[0]['motivo'], 'varios_nodos')
+        # Unificar los extremos de una misma arista introduciría un ciclo.
+        self.assertNotIn('borrador_diagrama', motor.ultima_del_proyecto(proyecto, revisar_bloqueo=True)['comprobacion_actual'])
         for cambio in actual['cambios_alcance']:
             self.assertIn(cambio, respuesta)
         # Corregir después la tabla no convierte las nuevas dependencias en un alcance autorizado.

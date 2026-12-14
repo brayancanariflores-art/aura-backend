@@ -86,15 +86,16 @@ class Ejecuciones:
             if paso.get('diagrama', {}).get('mision', '') != mision:
                 return None
             actual = self._comprobacion_actual(fila, paso, pendientes)
-            campos = ('paso', 'tarea_id', 'estado_afirmado', 'estado_observado', 'veredicto', 'motivo', 'orientacion', 'vinculos_pendientes')
+            campos = ('paso', 'tarea_id', 'estado_afirmado', 'estado_observado', 'veredicto', 'motivo', 'orientacion', 'vinculos_pendientes', 'borrador_diagrama')
             return {'estado_ejecucion': fila['estado'], 'pasos_anticipados': sorted(anticipados), **{k: actual[k] for k in campos if k in actual}}
 
     def _comprobacion_actual(self, fila, paso, pendientes=()):
         ids = [p['tarea_id'] for p in pendientes if paso.get('diagrama') and p.get('diagrama') == paso['diagrama']]
         dato = self._leer_evidencia(fila['proyecto'], paso, consultar=ids)
         actual = self._evidencia_paso(fila, paso, dato=dato)
-        if 'vinculos_pendientes' in dato:
-            actual['vinculos_pendientes'] = dato['vinculos_pendientes']
+        for campo in ('vinculos_pendientes', 'borrador_diagrama'):
+            if campo in dato:
+                actual[campo] = dato[campo]
         candidata = actual.pop('revision_candidata', None)
         if candidata and fila['estado'] == 'bloqueada':
             propuesta = {**paso, 'diagrama': {**paso['diagrama'], 'revision': candidata}}
