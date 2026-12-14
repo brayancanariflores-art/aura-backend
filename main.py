@@ -1896,17 +1896,27 @@ def consultar_tareas_api(proyecto: str | None = None, estado: str = "pendiente",
     return {"tareas": tareas, "total": len(tareas)}
 
 
+def notificar_tarea_completada(proyecto):
+    try:
+        ejecuciones.revisar_espera(proyecto)
+    except sqlite3.Error:
+        # La tarea ya está confirmada. La espera durable se revisa también al arrancar.
+        logger.exception("No se pudo revisar la ejecución tras completar una tarea")
+
+
 @app.post("/tareas/{tarea_id}/completar", tags=["Tareas"])
 def completar_tarea_api(tarea_id: str, _auth=Depends(autorizar)):
     with TASK_LOCK:
         with conectar_tareas() as conn:
-            fila = conn.execute("SELECT estado FROM tareas WHERE id=?", (tarea_id,)).fetchone()
+            conn.execute("BEGIN IMMEDIATE")
+            fila = conn.execute("SELECT estado, proyecto FROM tareas WHERE id=?", (tarea_id,)).fetchone()
             if not fila:
                 raise HTTPException(status_code=404, detail="Tarea no encontrada")
-            if fila[0] == "completada":
-                return {"id": tarea_id, "estado": "completada", "cambios": False}
-            conn.execute("UPDATE tareas SET estado='completada', completado=CURRENT_TIMESTAMP WHERE id=?", (tarea_id,))
-    return {"id": tarea_id, "estado": "completada", "cambios": True}
+            cambios = fila[0] != "completada"
+            if cambios:
+                conn.execute("UPDATE tareas SET estado='completada', completado=CURRENT_TIMESTAMP WHERE id=?", (tarea_id,))
+    notificar_tarea_completada(fila[1])
+    return {"id": tarea_id, "estado": "completada", "cambios": cambios}
 
 
 def completar_tarea_por_chat(proyecto, descripcion):
@@ -1944,6 +1954,7 @@ def completar_tarea_por_chat(proyecto, descripcion):
                 "UPDATE tareas SET estado='completada', completado=CURRENT_TIMESTAMP "
                 "WHERE id=? AND estado='pendiente'", (tarea["id"],))
             cambios = cursor.rowcount == 1
+    notificar_tarea_completada(proyecto)
     if not cambios:
         return {"respuesta": "La tarea ya no estaba pendiente; no hice cambios.",
                 "estado_tarea": "sin_cambios", "tarea_id": tarea["id"], "cambios": False}
@@ -2203,6 +2214,20 @@ def comando_tarea_supervisada(pregunta):
     return None
 
 
+def orden_de_tarea_completada(texto):
+    orden_completar = re.match(
+        r"^(?:marca(?:r)?|marcar|pon|poner|cambia(?:r)?|cambiar)\s+"
+        r"(?:como\s+)?completad[ao]\s+(?:la\s+)?(?:tarea|actividad)\s+"
+        r"(?:de\s+)?(.+)\s+(?:en|del|de|para)\s+(.+?)[.!]?\s*$",
+        texto, re.I | re.S)
+    if not orden_completar:
+        orden_completar = re.match(
+            r"^(?:ya\s+)?(?:termin[eé]|finalic[eé]|complet[eé])\s+"
+            r"(?:la\s+)?(?:tarea|actividad)\s+(?:de\s+)?(.+)\s+"
+            r"(?:en|del|de|para)\s+(.+?)[.!]?\s*$", texto, re.I | re.S)
+    return orden_completar
+
+
 def comando_tareas(pregunta):
     """Comandos explícitos y verificables; las escrituras se confirman desde SQLite."""
     texto = re.sub(r"^aura[, :]*\s*", "", pregunta.strip(), flags=re.I).strip()
@@ -2249,16 +2274,7 @@ def comando_tareas(pregunta):
 
     # Dar prioridad a completar tareas: el modelo nunca debe improvisar
     # una respuesta sobre su capacidad de cambiar el estado.
-    orden_completar = re.match(
-        r"^(?:marca(?:r)?|marcar|pon|poner|cambia(?:r)?|cambiar)\s+"
-        r"(?:como\s+)?completad[ao]\s+(?:la\s+)?(?:tarea|actividad)\s+"
-        r"(?:de\s+)?(.+)\s+(?:en|del|de|para)\s+(.+?)[.!]?\s*$",
-        texto, re.I | re.S)
-    if not orden_completar:
-        orden_completar = re.match(
-            r"^(?:ya\s+)?(?:termin[eé]|finalic[eé]|complet[eé])\s+"
-            r"(?:la\s+)?(?:tarea|actividad)\s+(?:de\s+)?(.+)\s+"
-            r"(?:en|del|de|para)\s+(.+?)[.!]?\s*$", texto, re.I | re.S)
+    orden_completar = orden_de_tarea_completada(texto)
     if orden_completar:
         descripcion, referencia = orden_completar.groups()
         proyecto = proyecto_explicito(referencia)
@@ -3954,12 +3970,15 @@ def consultar_bloqueo_proyecto(proyecto, *, actual=False):
     ejecucion = ejecuciones.ultima_del_proyecto(proyecto, revisar_bloqueo=actual)
     if not ejecucion:
         return f'Todavía no hay una ejecución registrada para {proyecto}.'
-    if ejecucion['estado'] != 'bloqueada':
+    espera = ejecucion['estado'] == 'espera_requisitos'
+    if not espera and ejecucion['estado'] != 'bloqueada':
         return f'La última ejecución de {proyecto} figura como {ejecucion["estado"].replace("_", " ")}.'
     paso = ejecucion['siguiente'] + 1
     if actual:
         evidencia = ejecucion['comprobacion_actual']
         if evidencia['veredicto'] == 'verificada':
+            if espera:
+                return f'El paso {paso} de {proyecto} ya cumple los requisitos. La comprobación automática está pendiente.'
             return (f'El registro actual permite comprobar el paso {paso} de {proyecto}. '
                     'Puedes reanudar la ejecución desde el seguimiento del proyecto.')
         respuesta = [f'El registro actual aún no permite verificar el paso {paso} de {proyecto}.']
@@ -3968,6 +3987,8 @@ def consultar_bloqueo_proyecto(proyecto, *, actual=False):
     else:
         evidencia = next((e for e in reversed(ejecucion['evidencias']) if e['paso'] == paso), {})
         respuesta = [f'La última comprobación del paso {paso} de {proyecto} quedó bloqueada.']
+    if espera:
+        respuesta.append('AURA volverá a comprobar el paso cuando se complete una tarea del proyecto.')
     for requisito in evidencia.get('requisitos_faltantes', []):
         if requisito['estado'] == 'sin_vinculo':
             respuesta.append(f'Etapa {requisito["etapa"]}, posición {requisito["posicion"]}: falta vincular una tarea única.')
@@ -4102,6 +4123,16 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", respuesta)
         return {"respuesta": respuesta}
+    # Un verbo de planificación puede formar parte del nombre exacto de la tarea.
+    orden_tarea = orden_de_tarea_completada(re.sub(r"^aura[, :]*\s*", "", pregunta, flags=re.I))
+    if orden_tarea:
+        descripcion, nombre = orden_tarea.groups()
+        proyecto = proyecto_validado(nombre)
+        if proyecto:
+            resultado = completar_tarea_por_chat(proyecto, descripcion)
+            guardar_en_historial("user", pregunta)
+            guardar_en_historial("assistant", resultado["respuesta"])
+            return resultado
     # Las autorizaciones naturales pasan primero por SQLite, nunca por el LLM.
     registro_natural = registrar_tarea_natural_verificada(pregunta)
     if registro_natural is not None:

@@ -66,7 +66,7 @@ class Ejecuciones:
             if fila is None:
                 return None
             detalle = self._detalle(db, fila)
-            if revisar_bloqueo and fila['estado'] == 'bloqueada':
+            if revisar_bloqueo and fila['estado'] in ('bloqueada', 'espera_requisitos'):
                 detalle['comprobacion_actual'] = self._evidencia_paso(fila, detalle['pendientes'][0])
             return detalle
 
@@ -164,6 +164,18 @@ class Ejecuciones:
                 self._registrar(db, fila, 'activa', indice, 'reintento_pendiente', evidencia)
                 return
             evidencia['motivo'] = 'registro_ocupado_tras_reintento'
+        faltantes = evidencia.get('requisitos_faltantes', [])
+        if (fila['modo'] == 'continuo' and evidencia['veredicto'] == 'registro_no_disponible'
+                and evidencia.get('motivo') == 'requisitos_pendientes' and faltantes
+                and all(isinstance(r, dict) and r.get('estado') == 'pendiente' and r.get('tarea_id')
+                        for r in faltantes)):
+            if fila['estado'] == 'espera_requisitos':
+                anterior, = db.execute('SELECT detalle FROM historial_ejecucion WHERE ejecucion=? AND revision=?',
+                                       (fila['id'], fila['revision'])).fetchone()
+                if json.loads(anterior) == evidencia:
+                    return
+            self._registrar(db, fila, 'espera_requisitos', indice, 'esperando_requisitos', evidencia)
+            return
         if evidencia['veredicto'] != 'verificada':
             self._registrar(db, fila, 'bloqueada', indice, 'requiere_revision', evidencia)
             return
@@ -185,7 +197,22 @@ class Ejecuciones:
         while self.paso(eid):
             pass
 
+    def revisar_espera(self, proyecto):
+        with self.conectar() as db:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN IMMEDIATE')
+            fila = db.execute("""SELECT * FROM ejecuciones_proyecto WHERE proyecto=? COLLATE NOCASE
+                                 AND modo='continuo' AND estado='espera_requisitos'""", (proyecto,)).fetchone()
+            if fila is None:
+                return
+            self._comprobar(db, fila)
+        self.continuar(fila['id'])
+
     def recuperar(self):
+        with self.conectar() as db:
+            esperas = db.execute("SELECT proyecto FROM ejecuciones_proyecto WHERE estado='espera_requisitos'").fetchall()
+        for proyecto, in esperas:
+            self.revisar_espera(proyecto)
         with self.conectar() as db:
             ids = db.execute("SELECT id FROM ejecuciones_proyecto WHERE estado='activa'").fetchall()
         pendientes = [eid for eid, in ids]
@@ -207,14 +234,14 @@ class Ejecuciones:
                 if modo == fila['modo']:
                     raise HTTPException(409, 'La ejecución ya está en el modo solicitado')
                 db.execute('UPDATE ejecuciones_proyecto SET modo=? WHERE id=?', (modo, eid))
-                if estado in ('activa', 'espera_decision'):
+                if estado in ('activa', 'espera_decision', 'espera_requisitos'):
                     estado = 'activa' if modo == 'continuo' else 'espera_decision'
                 self._registrar(db, fila, estado, fila['siguiente'], 'cambio_modo',
                                 {'anterior': fila['modo'], 'nuevo': modo})
             else:
                 if accion in ('cancelar', 'rechazar'):
                     nuevo = 'cancelada'
-                elif accion == 'pausar' and estado in ('activa', 'espera_decision'):
+                elif accion == 'pausar' and estado in ('activa', 'espera_decision', 'espera_requisitos'):
                     nuevo = 'pausada'
                 elif accion == 'reanudar' and estado in ('pausada', 'bloqueada'):
                     nuevo = 'activa' if fila['modo'] == 'continuo' else 'espera_decision'
