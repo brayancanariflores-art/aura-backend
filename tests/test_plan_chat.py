@@ -697,18 +697,21 @@ class ChatPrivado(unittest.TestCase):
         self.chat.post('/autonomia/ejecuciones', headers=self.headers, json={
             'id_envio': eid, 'proyecto': proyecto, 'modo': 'continuo', 'confirmar': True,
             'diagrama': {'revision': origen, 'bloque': 1}, 'afirmaciones': [
-                {'tarea_id': tareas[0], 'estado_afirmado': 'pendiente', 'bloque_evidencia': 2}]}).raise_for_status()
+                {'tarea_id': tarea, 'estado_afirmado': 'pendiente', 'bloque_evidencia': 2} for tarea in tareas]}).raise_for_status()
         motor = self.aura.ejecuciones
         anterior = motor.obtener(eid)
         self.addCleanup(motor.control, eid, 'cancelar', anterior['revision'])
-        nueva = espacio(' -> '.join(reversed(tareas)), 1)
+        nueva = espacio('Preparar muestra -> ' + tareas[0], 1)
         actual = motor.ultima_del_proyecto(proyecto, revisar_bloqueo=True)['comprobacion_actual']
         self.assertEqual(actual['diagrama_para_preparar'], {'revision': nueva, 'bloque': 1})
         self.assertEqual(actual['cambios_alcance'], [
             'Bloque 1: cambió la fuente del diagrama de dependencias.',
             'Bloque 2: filas exigidas de 2 a 1.'])
+        self.assertEqual(actual['vinculos_pendientes'], [
+            {'tarea_id': tareas[0], 'vinculada': True}, {'tarea_id': tareas[1], 'vinculada': False}])
         self.assertNotIn('revision_propuesta', actual)
         respuesta = chat('Plan revisado del espacio de trabajo')['respuesta']
+        self.assertIn('Sin vínculo único: ' + tareas[1], respuesta)
         for cambio in actual['cambios_alcance']:
             self.assertIn(cambio, respuesta)
         # Corregir después la tabla no convierte las nuevas dependencias en un alcance autorizado.

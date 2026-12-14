@@ -67,7 +67,7 @@ class Ejecuciones:
                 return None
             detalle = self._detalle(db, fila)
             if revisar_bloqueo and fila['estado'] in ('bloqueada', 'espera_requisitos'):
-                detalle['comprobacion_actual'] = self._comprobacion_actual(fila, detalle['pendientes'][0])
+                detalle['comprobacion_actual'] = self._comprobacion_actual(fila, detalle['pendientes'][0], detalle['pendientes'])
             return detalle
 
     def comprobacion_para_plan(self, proyecto, mision=''):
@@ -79,15 +79,24 @@ class Ejecuciones:
                 WHERE proyecto=? COLLATE NOCASE AND estado IN ('bloqueada','espera_requisitos')""", (proyecto,)).fetchone()
             if fila is None:
                 return None
-            paso = self._alcance_vigente(db, fila)[fila['siguiente']]
+            anticipados = self._anticipados(db, fila)
+            pendientes = [p for n, p in enumerate(self._alcance_vigente(db, fila), 1)
+                          if n > fila['siguiente'] and n not in anticipados]
+            paso = pendientes[0]
             if paso.get('diagrama', {}).get('mision', '') != mision:
                 return None
-            actual = self._comprobacion_actual(fila, paso)
-            campos = ('paso', 'tarea_id', 'estado_afirmado', 'estado_observado', 'veredicto', 'motivo', 'orientacion')
-            return {'estado_ejecucion': fila['estado'], 'pasos_anticipados': sorted(self._anticipados(db, fila)), **{k: actual[k] for k in campos if k in actual}}
+            actual = self._comprobacion_actual(fila, paso, pendientes)
+            campos = ('paso', 'tarea_id', 'estado_afirmado', 'estado_observado', 'veredicto', 'motivo', 'orientacion', 'vinculos_pendientes')
+            return {'estado_ejecucion': fila['estado'], 'pasos_anticipados': sorted(anticipados), **{k: actual[k] for k in campos if k in actual}}
 
-    def _comprobacion_actual(self, fila, paso):
-        actual = self._evidencia_paso(fila, paso)
+    def _comprobacion_actual(self, fila, paso, pendientes=()):
+        dato = self._leer_evidencia(fila['proyecto'], paso)
+        actual = self._evidencia_paso(fila, paso, dato=dato)
+        if pendientes and 'ids_del_diagrama' in dato:
+            vinculadas = set(dato['ids_del_diagrama'])
+            actual['vinculos_pendientes'] = [
+                {'tarea_id': p['tarea_id'], 'vinculada': p['tarea_id'] in vinculadas}
+                for p in pendientes if p.get('diagrama') == paso['diagrama']]
         candidata = actual.pop('revision_candidata', None)
         if candidata and fila['estado'] == 'bloqueada':
             propuesta = {**paso, 'diagrama': {**paso['diagrama'], 'revision': candidata}}
@@ -213,8 +222,9 @@ class Ejecuciones:
         esperado = 'verificada' if observado == afirmacion['estado_afirmado'] else 'contradicha_por_sqlite'
         return dato if veredicto == esperado else invalida
 
-    def _evidencia_paso(self, fila, afirmacion, numero=None, pendientes=None):
-        dato = self._leer_evidencia(fila['proyecto'], afirmacion)
+    def _evidencia_paso(self, fila, afirmacion, numero=None, pendientes=None, *, dato=None):
+        if dato is None:
+            dato = self._leer_evidencia(fila['proyecto'], afirmacion)
         if pendientes and pendientes.intersection(dato.get('tareas_previas', [])):
             return None
         evidencia = {**afirmacion, 'paso': numero or fila['siguiente'] + 1, 'veredicto': dato['veredicto'],
