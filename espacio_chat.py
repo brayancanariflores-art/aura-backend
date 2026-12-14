@@ -591,15 +591,44 @@ class DiagramaInvalido(ValueError):
     pass
 
 
-def corregir_bloque(db, proyecto, mision, origen, numero, fuente, editar_diagrama=False):
+def previsualizar_diagrama(actual, fuente, revision, bloque, mision):
+    if actual.get('estado') != 'orden_comprobado':
+        raise DiagramaInvalido('La revisión de origen necesita un diagrama comprobado para comparar.')
+    antes = actual['dependencias']
+    try:
+        despues = revisar_dependencias(fuente)['dependencias']
+    except ValueError as exc:
+        raise DiagramaInvalido(str(exc)) from exc
+
+    def relaciones(grafo):
+        return {(previo, paso) for paso, previos in grafo.items() for previo in previos}
+
+    anteriores, nuevas = relaciones(antes), relaciones(despues)
+    cambios = dict(pasos_agregados=sorted(despues.keys() - antes.keys()),
+                   pasos_retirados=sorted(antes.keys() - despues.keys()),
+                   relaciones_agregadas=sorted(nuevas - anteriores),
+                   relaciones_retiradas=sorted(anteriores - nuevas))
+    lineas = []
+    for clave, titulo in [('pasos_agregados', 'Pasos agregados'), ('pasos_retirados', 'Pasos retirados'),
+                          ('relaciones_agregadas', 'Relaciones agregadas'), ('relaciones_retiradas', 'Relaciones retiradas')]:
+        if cambios[clave]:
+            lineas.append(titulo)
+            lineas.extend('• ' + (' → '.join(v) if isinstance(v, tuple) else v) for v in cambios[clave])
+    return {'respuesta': '\n'.join(lineas) or 'Los pasos y las relaciones coinciden.',
+            'vista_diagrama': dict(revision=revision, bloque=bloque, mision=mision, **cambios)}
+
+
+def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None):
     fila = db.execute("""SELECT envio, plan, resultados FROM revisiones
         WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""", (proyecto, mision)).fetchone()
     # Una misma corrección tiene un destino estable incluso si se pierde la respuesta.
     identidad = [origen, numero, fuente]
+    editar_diagrama = operacion == 'guardar diagrama'
+    previa = operacion == 'previsualizar diagrama'
     if editar_diagrama:
         identidad.append('guardar_diagrama')
     destino = 'r-' + str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(identidad, ensure_ascii=False)))
-    if not fila or fila[0] not in (origen, destino):
+    if not fila or (fila[0] != origen and (previa or fila[0] != destino)):
         raise ConflictoDeEnvio('La revisión cambió. Retoma el espacio antes de corregir.')
     plan, resultados = json.loads(fila[1]), json.loads(fila[2])
     if fila[0] == destino:
@@ -611,9 +640,11 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, editar_diagram
         raise ConflictoDeEnvio('Esta revisión no tiene una propuesta de relectura conjunta.')
     for numero_bloque in numeros:
         indice = numero_bloque - 1
-        if editar_diagrama:
+        if editar_diagrama or previa:
             if plan[indice][0] != 'dependencias':
                 raise DiagramaInvalido('El bloque elegido debe ser un diagrama de dependencias.')
+            if previa:
+                return previsualizar_diagrama(resultados[indice], fuente, origen, numero, mision)
             if fuente == plan[indice][1] and resultados[indice]['estado'] == 'orden_comprobado':
                 return respuesta_revision(resultados, origen, mision, plan)
         elif resultados[indice]['estado'] not in ('requiere_revision', 'error_sintaxis', 'criterios_incumplidos'):
