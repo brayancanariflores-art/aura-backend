@@ -681,6 +681,18 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual([e['diagrama']['revision'] for e in final['evidencias']], [origen, origen, nueva, nueva])
 
 
+    def test_borrador_prioriza_la_tarea_con_requisitos_comprobados(self):
+        from espacio_chat import borrador_para_vinculo, revisar_dependencias
+        tareas = [dict(id=n, descripcion=n, estado='pendiente') for n in ('R', 'A', 'B')]
+        actual = revisar_dependencias('R')
+        anterior = revisar_dependencias('R -> A\nB')
+        propuesta = borrador_para_vinculo(actual, anterior, tareas, {'A': 'ausente', 'B': 'ausente'})
+        self.assertEqual(propuesta['tarea_id'], 'B')
+        self.assertEqual(propuesta['requisitos_pendientes'], [])
+        tareas[0]['estado'] = 'completada'
+        self.assertEqual(borrador_para_vinculo(actual, anterior, tareas,
+                         {'A': 'ausente', 'B': 'ausente'})['tarea_id'], 'A')
+
     def test_cambio_de_alcance_exige_elegir_tareas_de_nuevo(self):
         proyecto = 'Estrella Azul'
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
@@ -717,6 +729,9 @@ class ChatPrivado(unittest.TestCase):
         respuesta = chat('Plan revisado del espacio de trabajo')['respuesta']
         self.assertIn(' -> '.join(tareas), respuesta)
         self.assertIn('Ausente del diagrama', respuesta)
+        self.assertIn('Vincula el requisito sin registro de la etapa 1', respuesta)
+        self.assertEqual(propuesta['requisitos_pendientes'],
+                         [{'etapa': 1, 'posicion': 1, 'estado': 'sin_vinculo'}])
         self.assertEqual(actual['vinculos_pendientes'][1]['motivo'], 'ausente')
         def guardar(fuente, bloque=1, base=nueva):
             return self.chat.post('/chat', headers=self.headers, json={'espacio_proyecto': proyecto,

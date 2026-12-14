@@ -4822,6 +4822,19 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
             lineas = '\n'.join('    ' + linea for linea in borrador['fuente'].splitlines())
             diagnostico += (f"\nBorrador para {borrador['tarea_id']} · bloque {borrador['bloque']} "
                             f"de la revisión {borrador['revision']}. Revisa las dependencias antes de usarlo.\n\n{lineas}")
+            faltan = borrador['requisitos_pendientes']
+            contraste['evaluacion_borrador'] = {'revision': borrador['revision'], 'bloque': borrador['bloque'],
+                                                'tarea_id': borrador['tarea_id'], 'requisitos_pendientes': faltan}
+            diagnostico += '\nSi se adopta este borrador:'
+            if not faltan:
+                diagnostico += ' los requisitos de esta tarea ya están satisfechos según el registro actual.'
+            for requisito in faltan:
+                if requisito['estado'] == 'sin_vinculo':
+                    diagnostico += (f"\nVincula el requisito sin registro de la etapa {requisito['etapa']}, "
+                                    f"posición {requisito['posicion']}, antes de verificar la tarea.")
+                else:
+                    diagnostico += (f"\nComprueba el requisito «{requisito['nombre']}» "
+                                    f"({requisito['tarea_id']}, {requisito['estado']}).")
         if contraste.get('pasos_anticipados'):
             numeros = ', '.join(map(str, contraste['pasos_anticipados']))
             diagnostico += f" Pasos ya verificados durante la espera: {numeros}."

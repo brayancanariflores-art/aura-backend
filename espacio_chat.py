@@ -384,6 +384,7 @@ def borrador_para_vinculo(diagrama, anterior, tareas, motivos):
     relaciones = [(previo, paso) for paso, previos in grafo.items() for previo in previos]
     anteriores = vincular_pasos(anterior, tareas)
     actuales = {t['id']: nodo for nodo, t in vincular_pasos(diagrama, tareas).items()}
+    mejor = None
     for tid, motivo in motivos.items():
         if tid not in nombres:
             continue
@@ -419,9 +420,17 @@ def borrador_para_vinculo(diagrama, anterior, tareas, motivos):
         except ValueError:
             continue
         vinculadas = vincular_pasos(revisado, tareas)
-        if vinculadas.get(tid, {}).get('id') == tid:
-            return {'tarea_id': tid, 'fuente': fuente}
-    return None
+        if vinculadas.get(tid, {}).get('id') != tid:
+            continue
+        faltan = next(requisitos for tarea, requisitos in evaluar_requisitos(revisado, vinculadas)
+                      if tarea['id'] == tid)
+        propuesta = {'tarea_id': tid, 'fuente': fuente, 'requisitos_pendientes': faltan}
+        # En igualdad de condiciones se conserva el orden del alcance autorizado.
+        if not faltan:
+            return propuesta
+        if mejor is None or len(faltan) < len(mejor['requisitos_pendientes']):
+            mejor = propuesta
+    return mejor
 
 
 def evaluar_requisitos(diagrama, vinculadas):
