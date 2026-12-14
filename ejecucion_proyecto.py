@@ -90,13 +90,11 @@ class Ejecuciones:
             return {'estado_ejecucion': fila['estado'], 'pasos_anticipados': sorted(anticipados), **{k: actual[k] for k in campos if k in actual}}
 
     def _comprobacion_actual(self, fila, paso, pendientes=()):
-        dato = self._leer_evidencia(fila['proyecto'], paso)
+        ids = [p['tarea_id'] for p in pendientes if paso.get('diagrama') and p.get('diagrama') == paso['diagrama']]
+        dato = self._leer_evidencia(fila['proyecto'], paso, consultar=ids)
         actual = self._evidencia_paso(fila, paso, dato=dato)
-        if pendientes and 'ids_del_diagrama' in dato:
-            vinculadas = set(dato['ids_del_diagrama'])
-            actual['vinculos_pendientes'] = [
-                {'tarea_id': p['tarea_id'], 'vinculada': p['tarea_id'] in vinculadas}
-                for p in pendientes if p.get('diagrama') == paso['diagrama']]
+        if 'vinculos_pendientes' in dato:
+            actual['vinculos_pendientes'] = dato['vinculos_pendientes']
         candidata = actual.pop('revision_candidata', None)
         if candidata and fila['estado'] == 'bloqueada':
             propuesta = {**paso, 'diagrama': {**paso['diagrama'], 'revision': candidata}}
@@ -120,7 +118,12 @@ class Ejecuciones:
                 'bloque_sin_evidencia': f"Revisa el bloque {paso.get('bloque_evidencia')} del espacio de trabajo. "
                                        "Si corriges su contenido, autoriza la nueva revisión.",
                 'diagrama_no_vigente': 'Revisa la versión actual del diagrama antes de autorizar otra comprobación.',
-                'tarea_sin_vinculo': 'Comprueba el vínculo entre la tarea y el diagrama autorizado.',
+                'tarea_sin_vinculo': {
+                    'ausente': 'Añade el ID de la tarea al diagrama si sigue en el plan.',
+                    'nombre_ambiguo': 'Sustituye el nombre compartido por el ID de la tarea elegida.',
+                    'varios_nodos': 'Unifica los nodos que representan la misma tarea.',
+                    'sin_registro': 'Comprueba el ID en el registro del proyecto.'
+                }.get(actual.get('causa_vinculo'), 'Comprueba el vínculo entre la tarea y el diagrama autorizado.'),
                 'requisitos_pendientes': 'Consulta los requisitos pendientes del paso en el seguimiento del proyecto.'
             }.get(actual.get('motivo'), 'Revisa la fuente del registro y vuelve a comprobar el paso.')
         return actual
@@ -196,9 +199,10 @@ class Ejecuciones:
             self._registrar(db, fila, fila['estado'], fila['siguiente'], 'paso_corregido', detalle)
         return self.obtener(eid)
 
-    def _leer_evidencia(self, proyecto, afirmacion):
+    def _leer_evidencia(self, proyecto, afirmacion, *, consultar=()):
         try:
-            resultados = self.verificar(proyecto, [afirmacion])
+            consulta = {**afirmacion, 'consultar_vinculos': consultar} if consultar else afirmacion
+            resultados = self.verificar(proyecto, [consulta])
         except sqlite3.Error as error:
             codigo = getattr(error, 'sqlite_errorcode', 0) or 0
             ocupado = (codigo & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
@@ -229,7 +233,7 @@ class Ejecuciones:
             return None
         evidencia = {**afirmacion, 'paso': numero or fila['siguiente'] + 1, 'veredicto': dato['veredicto'],
                      'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
-        for campo in ('revision_candidata', 'cambios_alcance', 'diagrama_para_preparar'):
+        for campo in ('revision_candidata', 'cambios_alcance', 'diagrama_para_preparar', 'causa_vinculo'):
             if campo in dato:
                 evidencia[campo] = dato[campo]
         if 'resultado_bloque' in dato:

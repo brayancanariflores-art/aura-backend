@@ -81,7 +81,7 @@ if ai_client is None:
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
-from espacio_chat import evaluar_requisitos, vincular_pasos, ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
+from espacio_chat import evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -3032,12 +3032,12 @@ def cambios_del_plan(original, nuevo):
     return cambios
 
 
-def vinculos_del_proyecto(conn, proyecto, diagrama):
+def vinculos_del_proyecto(conn, proyecto, diagrama, consultar=()):
     filas = conn.execute('SELECT id, descripcion, estado FROM tareas WHERE proyecto=? COLLATE NOCASE', (proyecto,))
-    return vincular_pasos(diagrama, [dict(id=i, descripcion=d, estado=e) for i, d, e in filas])
+    return resolver_vinculos(diagrama, [dict(id=i, descripcion=d, estado=e) for i, d, e in filas], consultar)
 
 
-def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_evidencia=None):
+def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_evidencia=None, consultar=()):
     ambito = (proyecto, referencia.get('mision', ''))
     fila = conn.execute("""SELECT envio, resultados, plan FROM espacio.revisiones
         WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""", ambito).fetchone()
@@ -3067,8 +3067,11 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_ev
             resultados = json.loads(fila[1])
             diagrama = resultados[indice] if indice < len(resultados) else {}
             if diagrama.get('tipo') == 'dependencias' and diagrama.get('estado') == 'orden_comprobado':
-                vinculadas = vinculos_del_proyecto(conn, proyecto, diagrama)
-                bloqueo['ids_del_diagrama'] = [t['id'] for t in vinculadas.values()]
+                if consultar:
+                    _, motivos = vinculos_del_proyecto(conn, proyecto, diagrama, consultar)
+                    bloqueo['vinculos_pendientes'] = [
+                        {'tarea_id': tid, 'vinculada': tid not in motivos,
+                         **({'motivo': motivos[tid]} if tid in motivos else {})} for tid in consultar]
                 bloqueo['diagrama_para_preparar'] = {**referencia, 'revision': fila[0]}
         return bloqueo
     resultados = json.loads(fila[1])
@@ -3078,7 +3081,7 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_ev
     diagrama = resultados[bloque - 1]
     if diagrama.get('tipo') != 'dependencias' or diagrama.get('estado') != 'orden_comprobado':
         return {'motivo': 'diagrama_no_vigente'}
-    vinculadas = vinculos_del_proyecto(conn, proyecto, diagrama)
+    vinculadas, motivos = vinculos_del_proyecto(conn, proyecto, diagrama, [tarea_id])
     for tarea, faltan in evaluar_requisitos(diagrama, vinculadas):
         if tarea['id'] == tarea_id:
             if faltan:
@@ -3103,7 +3106,7 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_ev
                 }:
                     datos['motivo'] = 'bloque_sin_evidencia'
             return datos
-    return {'motivo': 'tarea_sin_vinculo'}
+    return {'motivo': 'tarea_sin_vinculo', 'causa_vinculo': motivos[tarea_id]}
 
 
 def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
@@ -3127,7 +3130,8 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
             if 'diagrama' not in paso:
                 continue
             try:
-                bloqueo = diagnostico_bloqueo_diagrama(conn, proyecto, paso['diagrama'], paso['tarea_id'], paso.get('bloque_evidencia'))
+                bloqueo = diagnostico_bloqueo_diagrama(conn, proyecto, paso['diagrama'], paso['tarea_id'], paso.get('bloque_evidencia'),
+                                                      paso.get('consultar_vinculos', ()))
             except (ValueError, KeyError, TypeError, IndexError, AttributeError):
                 bloqueo = {'motivo': 'diagrama_no_vigente'}
             bloqueos[indice] = bloqueo
@@ -4781,8 +4785,12 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
                 diagnostico += " AURA volverá a comprobarlos cuando se complete una tarea del proyecto."
         vinculos = contraste.get('vinculos_pendientes', [])
         if vinculos:
-            for vinculada, etiqueta in ((True, 'Con vínculo único'), (False, 'Sin vínculo único')):
-                ids = [v['tarea_id'] for v in vinculos if v['vinculada'] == vinculada]
+            etiquetas = {None: 'Con vínculo único', 'ausente': 'Ausente del diagrama. Añade el ID si corresponde',
+                         'nombre_ambiguo': 'Sustituye el nombre compartido por el ID de la tarea elegida',
+                         'varios_nodos': 'Unifica los nodos que representan la misma tarea',
+                         'sin_registro': 'Revisa el ID en el registro del proyecto'}
+            for motivo, etiqueta in etiquetas.items():
+                ids = [v['tarea_id'] for v in vinculos if v.get('motivo') == motivo]
                 if ids:
                     diagnostico += '\n' + etiqueta + ': ' + ', '.join(ids) + '.'
         if contraste.get('pasos_anticipados'):
