@@ -723,10 +723,23 @@ class ChatPrivado(unittest.TestCase):
                 'texto': f'Guardar diagrama {bloque} de {base}\n{fuente}'})
         self.assertEqual(guardar('A -> A').status_code, 422)
         self.assertEqual(guardar(propuesta['fuente'], 2).status_code, 422)
+        def anticipar(fuente):
+            return self.chat.post('/chat', headers=self.headers, json={'espacio_proyecto': proyecto,
+                'texto': f'Previsualizar diagrama 1 de {nueva}\n{fuente}'})
+        vista = anticipar(tareas[0] + ' -> Ensayar\nAislado')
+        vista.raise_for_status()
+        cambios = vista.json()['vista_diagrama']
+        self.assertEqual(cambios['revision'], nueva)
+        self.assertEqual(cambios['pasos_agregados'], ['Aislado', 'Ensayar'])
+        self.assertEqual(cambios['pasos_retirados'], ['Preparar muestra'])
+        self.assertEqual(cambios['relaciones_agregadas'], [[tareas[0], 'Ensayar']])
+        self.assertEqual(cambios['relaciones_retiradas'], [['Preparar muestra', tareas[0]]])
+        self.assertEqual(anticipar('A -> A').status_code, 422)
         guardado = guardar(propuesta['fuente'])
         guardado.raise_for_status()
         destino = guardado.json()['revision_espacio']['id']
         self.assertNotEqual(destino, nueva)
+        self.assertEqual(anticipar('A').status_code, 409)
         self.assertEqual(guardado.json()['espacio'][1]['estado'], 'criterios_cumplidos')
         self.assertEqual(guardar(propuesta['fuente']).json()['revision_espacio']['id'], destino)
         self.assertEqual(guardar('Otra tarea').status_code, 409)
