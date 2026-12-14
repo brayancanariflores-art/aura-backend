@@ -95,6 +95,8 @@ class Ejecuciones:
                 'registro_ocupado': 'Espera a que el registro quede disponible y vuelve a comprobar el paso.',
                 'error_de_lectura': 'Vuelve a comprobar la lectura del registro antes de reanudar.',
                 'estado_registrado_no_reconocido': 'Revisa el estado registrado de la tarea antes de reanudar.',
+                'bloque_sin_evidencia': f"Revisa el bloque {paso.get('bloque_evidencia')} del espacio de trabajo. "
+                                       "Si corriges su contenido, autoriza la nueva revisión.",
                 'diagrama_no_vigente': 'Revisa la versión actual del diagrama antes de autorizar otra comprobación.',
                 'tarea_sin_vinculo': 'Comprueba el vínculo entre la tarea y el diagrama autorizado.',
                 'requisitos_pendientes': 'Consulta los requisitos pendientes del paso en el seguimiento del proyecto.'
@@ -174,10 +176,14 @@ class Ejecuciones:
         esperado = 'verificada' if observado == afirmacion['estado_afirmado'] else 'contradicha_por_sqlite'
         return dato if veredicto == esperado else invalida
 
-    def _evidencia_paso(self, fila, afirmacion, numero=None):
+    def _evidencia_paso(self, fila, afirmacion, numero=None, pendientes=None):
         dato = self._leer_evidencia(fila['proyecto'], afirmacion)
+        if pendientes and pendientes.intersection(dato.get('tareas_previas', [])):
+            return None
         evidencia = {**afirmacion, 'paso': numero or fila['siguiente'] + 1, 'veredicto': dato['veredicto'],
                      'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
+        if 'resultado_bloque' in dato:
+            evidencia['resultado_bloque'] = dato['resultado_bloque']
         if dato.get('motivo'):
             evidencia['motivo'] = dato['motivo']
         if dato.get('motivo') == 'requisitos_pendientes' and dato.get('requisitos_faltantes'):
@@ -199,10 +205,13 @@ class Ejecuciones:
         for numero, paso in enumerate(alcance[indice + 1:], indice + 2):
             if numero in anticipados or paso['tarea_id'] in pendientes or paso.get('diagrama') != diagrama:
                 continue
-            evidencia = self._evidencia_paso(fila, paso, numero)
+            evidencia = self._evidencia_paso(fila, paso, numero, pendientes)
+            if evidencia is None:
+                pendientes.add(paso['tarea_id'])
+                continue
             if evidencia['veredicto'] == 'verificada':
                 evidencia['durante_espera_del_paso'] = indice + 1
-                self._registrar(db, fila, 'espera_requisitos', indice, 'verificado_durante_espera', evidencia)
+                self._registrar(db, fila, fila['estado'], indice, 'verificado_durante_espera', evidencia)
                 fila = self._fila(db, fila['id'])
             else:
                 pendientes.add(paso['tarea_id'])
@@ -235,6 +244,8 @@ class Ejecuciones:
             return
         if evidencia['veredicto'] != 'verificada':
             self._registrar(db, fila, 'bloqueada', indice, 'requiere_revision', evidencia)
+            if fila['modo'] == 'continuo' and evidencia.get('motivo') == 'bloque_sin_evidencia':
+                self._revisar_independientes(db, self._fila(db, fila['id']), alcance)
             return
         siguiente = indice + 1
         anticipados = self._anticipados(db, fila)
