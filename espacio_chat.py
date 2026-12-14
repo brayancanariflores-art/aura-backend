@@ -591,7 +591,28 @@ class DiagramaInvalido(ValueError):
     pass
 
 
-def previsualizar_diagrama(actual, fuente, revision, bloque, mision):
+def ancestros_del_paso(grafo, nombre):
+    pendientes = list(grafo[nombre])
+    ancestros = set()
+    while pendientes:
+        previo = pendientes.pop()
+        if previo not in ancestros:
+            ancestros.add(previo)
+            pendientes.extend(grafo[previo])
+    return ancestros
+
+
+def requisitos_por_tarea(grafo, tareas, ids):
+    nodos, motivos = resolver_vinculos({'dependencias': grafo}, tareas, ids)
+    resultado = {tid: (motivo, set()) for tid, motivo in motivos.items()}
+    for nombre, tarea in nodos.items():
+        if tarea['id'] in ids:
+            requisitos = {nodos[n]['id'] if n in nodos else n for n in ancestros_del_paso(grafo, nombre)}
+            resultado[tarea['id']] = ('vinculada', requisitos)
+    return resultado
+
+
+def previsualizar_diagrama(actual, fuente, revision, bloque, mision, tareas, ids):
     if actual.get('estado') != 'orden_comprobado':
         raise DiagramaInvalido('La revisión de origen necesita un diagrama comprobado para comparar.')
     antes = actual['dependencias']
@@ -614,11 +635,37 @@ def previsualizar_diagrama(actual, fuente, revision, bloque, mision):
         if cambios[clave]:
             lineas.append(titulo)
             lineas.extend('• ' + (' → '.join(v) if isinstance(v, tuple) else v) for v in cambios[clave])
-    return {'respuesta': '\n'.join(lineas) or 'Los pasos y las relaciones coinciden.',
+    if not lineas:
+        lineas.append('Los pasos y las relaciones coinciden.')
+    if tareas is None:
+        lineas.append('Impacto en tareas pendientes sin comprobar: registro no disponible.')
+    elif ids:
+        antes_tareas = requisitos_por_tarea(antes, tareas, ids)
+        despues_tareas = requisitos_por_tarea(despues, tareas, ids)
+        nombres = {t['id']: t['descripcion'] for t in tareas}
+        impactos = []
+        for tid in ids:
+            anterior, previos = antes_tareas[tid]
+            propuesto, nuevos = despues_tareas[tid]
+            if anterior == propuesto and previos == nuevos:
+                continue
+            agregados, retirados = sorted(nuevos - previos), sorted(previos - nuevos)
+            impactos.append(dict(tarea_id=tid, vinculo_anterior=anterior, vinculo_propuesto=propuesto,
+                                 requisitos_agregados=agregados, requisitos_retirados=retirados))
+            lineas.append('Tarea pendiente: ' + nombres.get(tid, tid))
+            if anterior != propuesto:
+                lineas.append('Vínculo: ' + anterior.replace('_', ' ') + ' → ' + propuesto.replace('_', ' '))
+            for titulo, elementos in [('Requisitos agregados', agregados), ('Requisitos retirados', retirados)]:
+                if elementos:
+                    lineas.append(titulo + ': ' + ', '.join(nombres.get(n, n) for n in elementos))
+        cambios['impacto_pendiente'] = impactos
+        if not impactos:
+            lineas.append('Las tareas pendientes conservan sus vínculos y requisitos.')
+    return {'respuesta': '\n'.join(lineas),
             'vista_diagrama': dict(revision=revision, bloque=bloque, mision=mision, **cambios)}
 
 
-def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None):
+def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None, tareas=(), ids=()):
     fila = db.execute("""SELECT envio, plan, resultados FROM revisiones
         WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""", (proyecto, mision)).fetchone()
     # Una misma corrección tiene un destino estable incluso si se pierde la respuesta.
@@ -644,7 +691,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
             if plan[indice][0] != 'dependencias':
                 raise DiagramaInvalido('El bloque elegido debe ser un diagrama de dependencias.')
             if previa:
-                return previsualizar_diagrama(resultados[indice], fuente, origen, numero, mision)
+                return previsualizar_diagrama(resultados[indice], fuente, origen, numero, mision, tareas, ids)
             if fuente == plan[indice][1] and resultados[indice]['estado'] == 'orden_comprobado':
                 return respuesta_revision(resultados, origen, mision, plan)
         elif resultados[indice]['estado'] not in ('requiere_revision', 'error_sintaxis', 'criterios_incumplidos'):

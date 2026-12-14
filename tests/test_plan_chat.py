@@ -730,6 +730,18 @@ class ChatPrivado(unittest.TestCase):
         vista.raise_for_status()
         cambios = vista.json()['vista_diagrama']
         self.assertEqual(cambios['revision'], nueva)
+        self.assertEqual(cambios['impacto_pendiente'], [{
+            'tarea_id': tareas[0], 'vinculo_anterior': 'vinculada', 'vinculo_propuesto': 'vinculada',
+            'requisitos_agregados': [], 'requisitos_retirados': ['Preparar muestra']}])
+        self.assertIn('Comprobar tabla', vista.json()['respuesta'])
+        externa = self.aura.guardar_tarea(proyecto, 'Tarea fuera del alcance')['id']
+        ajena = anticipar('Preparar muestra -> ' + tareas[0] + '\nControl nuevo -> ' + externa)
+        self.assertEqual(ajena.json()['vista_diagrama']['impacto_pendiente'], [])
+        cadena = anticipar('Control nuevo -> Preparar muestra\nPreparar muestra -> ' + tareas[0])
+        self.assertEqual(cadena.json()['vista_diagrama']['impacto_pendiente'][0]['requisitos_agregados'], ['Control nuevo'])
+        recuperada = anticipar(propuesta['fuente']).json()['vista_diagrama']['impacto_pendiente']
+        self.assertEqual([(t['tarea_id'], t['vinculo_anterior'], t['vinculo_propuesto']) for t in recuperada],
+                         [(tareas[1], 'ausente', 'vinculada')])
         self.assertEqual(cambios['pasos_agregados'], ['Aislado', 'Ensayar'])
         self.assertEqual(cambios['pasos_retirados'], ['Preparar muestra'])
         self.assertEqual(cambios['relaciones_agregadas'], [[tareas[0], 'Ensayar']])
