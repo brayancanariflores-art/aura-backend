@@ -436,6 +436,32 @@ class ChatPrivado(unittest.TestCase):
         self.assertIn('Cantidad de filas: cumple', enviar('Estado del espacio de trabajo').json()['respuesta'])
         modelo.assert_not_called()
 
+    def test_dependencias_contrastadas_con_tareas_del_proyecto(self):
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        proyecto = 'Proyecto Centinela'
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': proyecto}).json()['respuesta']
+        previo = self.aura.guardar_tarea(proyecto, 'Contar muestras')['id']
+        siguiente = self.aura.guardar_tarea(proyecto, 'Sellar muestras')['id']
+        ajena = self.aura.guardar_tarea('Estrella Azul', 'Revisar etiquetas')['id']
+        enviar(f'Espacio de trabajo\n```dependencias\nContar muestras -> {siguiente}\nRevisar etiquetas -> Archivar\n```')
+        estado = 'Estado del espacio de trabajo'
+        inicial = enviar(estado)
+        self.assertIn('Disponibles según el registro: ' + previo, inicial)
+        self.assertIn('Esperan requisitos: ' + siguiente, inicial)
+        self.assertIn('Pasos sin vínculo único: 2', inicial)
+        self.assertNotIn(ajena, inicial)
+        self.chat.post('/tareas/' + previo + '/completar', headers=self.headers).raise_for_status()
+        actualizado = enviar(estado)
+        self.assertIn('Disponibles según el registro: ' + siguiente, actualizado)
+        self.assertIn(siguiente, {t['id'] for t in self.aura.listar_tareas(proyecto)})
+        enviar(f'Espacio de trabajo\n```dependencias\nSin registro -> {previo}\n{previo} -> {siguiente}\n```')
+        inconsistente = enviar(estado)
+        self.assertIn('Figuran completadas con requisitos sin acreditar: ' + previo, inconsistente)
+        self.assertIn('Esperan requisitos: ' + siguiente, inconsistente)
+
     def test_plan_de_dependencias_detecta_ciclo_y_revisa_la_correccion(self):
         def enviar(texto):
             return self.chat.post('/chat', headers=self.headers, json={
