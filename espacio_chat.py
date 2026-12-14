@@ -310,29 +310,37 @@ def vincular_pasos(diagrama, tareas):
 
 
 def evaluar_requisitos(diagrama, vinculadas):
-    cumplidos = set()
-    for etapa in diagrama['etapas']:
-        for nombre in etapa:
+    # Propaga los primeros requisitos que requieren atención. Un ancestro
+    # común sigue siendo un solo bloqueo aunque llegue por dos ramas.
+    bloqueos = {}
+    for etapa, pasos in enumerate(diagrama['etapas'], 1):
+        for posicion, nombre in enumerate(pasos, 1):
+            faltan = {}
+            for previo in diagrama['dependencias'][nombre]:
+                faltan.update(bloqueos[previo])
             tarea = vinculadas.get(nombre)
-            if tarea is None:
-                continue
-            listos = all(p in cumplidos for p in diagrama['dependencias'][nombre])
-            if listos and tarea['estado'] == 'completada':
-                cumplidos.add(nombre)
-            yield tarea, listos
+            if tarea is not None:
+                yield tarea, list(faltan.values())
+            if not faltan:
+                if tarea is None:
+                    faltan[nombre] = {'etapa': etapa, 'posicion': posicion, 'estado': 'sin_vinculo'}
+                elif tarea['estado'] != 'completada':
+                    faltan[nombre] = {'tarea_id': tarea['id'], 'nombre': tarea['descripcion'],
+                                      'estado': 'pendiente' if tarea['estado'] == 'pendiente' else 'sin_verificar'}
+            bloqueos[nombre] = faltan
 
 
 def contrastar_dependencias(diagrama, tareas, *, mostrar_nombres=False):
     vinculadas = vincular_pasos(diagrama, tareas)
     disponibles, esperan, inconsistentes = [], [], []
-    for tarea, listos in evaluar_requisitos(diagrama, vinculadas):
-        if tarea['estado'] == 'completada' and not listos:
+    for tarea, faltan in evaluar_requisitos(diagrama, vinculadas):
+        if tarea['estado'] == 'completada' and faltan:
             inconsistentes.append(tarea['id'])
         elif tarea['estado'] == 'pendiente':
             referencia = tarea['id']
             if mostrar_nombres:
                 referencia += ' (' + tarea['descripcion'] + ')'
-            (disponibles if listos else esperan).append(referencia)
+            (esperan if faltan else disponibles).append(referencia)
     lineas = ['Disponibles según el registro: ' + (', '.join(disponibles) or 'ninguna') + '.']
     if esperan:
         lineas.append('Esperan requisitos: ' + ', '.join(esperan) + '.')

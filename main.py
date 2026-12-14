@@ -2988,25 +2988,25 @@ class PeticionVerificarHechos(BaseModel):
     afirmaciones: list[AfirmacionEstadoTarea] = Field(min_length=1, max_length=20)
 
 
-def motivo_bloqueo_diagrama(conn, proyecto, referencia, tarea_id):
+def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id):
     fila = conn.execute("""SELECT envio, resultados FROM espacio.revisiones
         WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
         (proyecto, referencia.get('mision', ''))).fetchone()
     if not fila or fila[0] != referencia['revision']:
-        return 'diagrama_no_vigente'
+        return {'motivo': 'diagrama_no_vigente'}
     resultados = json.loads(fila[1])
     bloque = referencia['bloque']
     if bloque > len(resultados):
-        return 'diagrama_no_vigente'
+        return {'motivo': 'diagrama_no_vigente'}
     diagrama = resultados[bloque - 1]
     if diagrama.get('tipo') != 'dependencias' or diagrama.get('estado') != 'orden_comprobado':
-        return 'diagrama_no_vigente'
+        return {'motivo': 'diagrama_no_vigente'}
     filas = conn.execute('SELECT id, descripcion, estado FROM tareas WHERE proyecto=? COLLATE NOCASE', (proyecto,))
     vinculadas = vincular_pasos(diagrama, [dict(id=i, descripcion=d, estado=e) for i, d, e in filas])
-    for tarea, listos in evaluar_requisitos(diagrama, vinculadas):
+    for tarea, faltan in evaluar_requisitos(diagrama, vinculadas):
         if tarea['id'] == tarea_id:
-            return None if listos else 'requisitos_pendientes'
-    return 'tarea_sin_vinculo'
+            return {'motivo': 'requisitos_pendientes', 'requisitos_faltantes': faltan} if faltan else {}
+    return {'motivo': 'tarea_sin_vinculo'}
 
 
 def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
@@ -3028,9 +3028,9 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
         bloqueos = {}
         for paso in vinculadas:
             try:
-                bloqueo = motivo_bloqueo_diagrama(conn, proyecto, paso['diagrama'], paso['tarea_id'])
+                bloqueo = diagnostico_bloqueo_diagrama(conn, proyecto, paso['diagrama'], paso['tarea_id'])
             except (ValueError, KeyError, TypeError, IndexError, AttributeError):
-                bloqueo = 'diagrama_no_vigente'
+                bloqueo = {'motivo': 'diagrama_no_vigente'}
             bloqueos[paso['tarea_id']] = bloqueo
         filas = conn.execute(
             f"SELECT id, descripcion, estado, creado, completado FROM tareas "
@@ -3047,8 +3047,8 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
         estado_afirmado = afirmacion["estado_afirmado"]
         registro = reales.get(tarea_id)
         motivo = None
-        if bloqueos.get(tarea_id):
-            motivo = bloqueos[tarea_id]
+        bloqueo = bloqueos.get(tarea_id) or {}
+        if bloqueo:
             veredicto = 'registro_no_disponible'
             registro = None
         elif registro is None:
@@ -3069,6 +3069,7 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
             "veredicto": veredicto,
             "evidencia_sqlite": registro,
             **({"motivo": motivo} if motivo else {}),
+            **bloqueo,
         })
     return resultados
 
@@ -3949,6 +3950,27 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta):
         yield linea({"error": "Se interrumpió la respuesta de AURA."})
 
 
+def consultar_bloqueo_proyecto(proyecto):
+    ejecucion = ejecuciones.ultima_del_proyecto(proyecto)
+    if not ejecucion:
+        return f'Todavía no hay una ejecución registrada para {proyecto}.'
+    if ejecucion['estado'] != 'bloqueada':
+        return f'La última ejecución de {proyecto} figura como {ejecucion["estado"].replace("_", " ")}.'
+    paso = ejecucion['siguiente'] + 1
+    evidencia = next((e for e in reversed(ejecucion['evidencias']) if e['paso'] == paso), {})
+    respuesta = [f'La última comprobación del paso {paso} de {proyecto} quedó bloqueada.']
+    for requisito in evidencia.get('requisitos_faltantes', []):
+        if requisito['estado'] == 'sin_vinculo':
+            respuesta.append(f'Etapa {requisito["etapa"]}, posición {requisito["posicion"]}: falta vincular una tarea única.')
+        else:
+            respuesta.append(f'{requisito["nombre"]} ({requisito["tarea_id"]}): {requisito["estado"].replace("_", " ")}.')
+    if not evidencia.get('requisitos_faltantes'):
+        motivo = evidencia.get('motivo') or evidencia.get('veredicto')
+        if motivo:
+            respuesta.append('Motivo registrado: ' + motivo.replace('_', ' ') + '.')
+    return '\n'.join(respuesta)
+
+
 @app.post("/chat")
 def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     pregunta = peticion.texto.strip()
@@ -3963,6 +3985,12 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             raise HTTPException(422, "Los proyectos indicados son distintos")
         nombre = orden[2]
         pregunta = orden[1] + salto + cuerpo
+    if not (nombre or peticion.espacio_mision or peticion.espacio_envio or peticion.espacio_recuperacion):
+        bloqueo = re.fullmatch(r'¿?qu[ée] bloquea (?:a |al |el )?([^?\n]{2,100})\??', pregunta, re.I)
+        if bloqueo:
+            proyecto = proyecto_validado(bloqueo[1])
+            if proyecto:
+                return {'respuesta': consultar_bloqueo_proyecto(proyecto)}
     referencia = re.fullmatch(r'(Retomar revisión|Desactivar recuperación) ((?:r-)?[a-f0-9-]{36})', pregunta, re.I)
     retomar = bool(referencia) or pregunta.casefold() == 'retomar espacio de trabajo'
     consultar = pregunta.casefold() == 'estado del espacio de trabajo'
