@@ -233,6 +233,20 @@ class ChatPrivado(unittest.TestCase):
                     self.assertEqual(evidencia.get('linea'), linea)
                     self.assertFalse(evidencia['ejecutado'])
                     self.assertNotIn('ocho pruebas pasaron', r.json()['respuesta'])
+            bloque = '````python\ntexto = "```"\nreturn texto\n`````'
+            for orden in ('Comprueba este código Python:', 'Repara este módulo Python', 'Espacio de trabajo'):
+                # Una reparación válida también admite cercas largas sin invocar el modelo.
+                contenido = bloque.replace('return texto', 'print(texto)') if orden.startswith('Repara') else bloque
+                dato = self.chat.post('/chat', headers=self.headers, json={'texto': orden + '\n' + contenido}).json()
+                if orden == 'Espacio de trabajo':
+                    self.assertEqual(dato['espacio'][0]['estado'], 'error_sintaxis')
+                else:
+                    evidencia = dato['verificacion_codigo']
+                    self.assertFalse(evidencia['ejecutado'])
+                    self.assertEqual(evidencia['estado'], 'compila' if orden.startswith('Repara') else 'error_sintaxis')
+            incompleto = self.chat.post('/chat', headers=self.headers, json={'texto':
+                'Comprueba este código Python:\n````python\nx = 1\n```'}).json()
+            self.assertEqual(incompleto['verificacion_codigo']['estado'], 'sin_verificar')
             modelo.assert_not_called()
 
     def test_plan_de_busquedas_comparte_evidencia_y_limita_ejecuciones(self):

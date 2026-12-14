@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from contextlib import closing
 
-from verificacion_codigo import comprobar_compilacion
+from verificacion_codigo import comprobar_compilacion, leer_bloque_delimitado
 
 
 def tabla(cabeceras, filas):
@@ -277,30 +277,28 @@ def plan_espacio(pregunta):
     peticion_bloques = re.fullmatch(
         r'(?:revisa|comprueba|analiza|valida|visualiza) (?:estos|los|estos dos|estos tres) '
         r'(?:bloques|datos|fragmentos)', orden)
-    if orden != 'espacio de trabajo' and not (peticion_bloques and cuerpo.lstrip().startswith('```')):
+    if orden != 'espacio de trabajo' and not (peticion_bloques and cuerpo.lstrip().startswith(('```', '~~~'))):
         return None
     cuerpo = cuerpo.strip()
     bloques = []
-    if cuerpo.startswith('```'):
-        patron = re.compile(r'```([\w-]*)[ \t]*\r?\n(.*?)^\x60{3}[ \t]*(?=\r?$)', re.M | re.S)
+    if cuerpo.startswith(('```', '~~~')):
         while cuerpo:
-            bloque = patron.match(cuerpo)
+            bloque = leer_bloque_delimitado(cuerpo)
             if not bloque:
-                return {'respuesta': 'Usa hasta cuatro bloques delimitados con tres acentos graves.'}
-            formato = bloque[1].lower()
+                return {'respuesta': 'Usa hasta cuatro bloques con una línea de cierre del mismo tipo y longitud igual o mayor.'}
+            formato, contenido, cuerpo = bloque
             if formato == 'criterios-tabla':
                 if not bloques or len(bloques[-1]) != 2 or bloques[-1][0] not in ('', 'csv', 'tsv', 'json', 'jsonl', 'ndjson', 'markdown', 'md'):
                     return {'respuesta': 'Coloca un solo bloque criterios-tabla después de la tabla que quieras verificar.'}
                 try:
-                    reglas = leer_criterios(bloque[2])
+                    reglas = leer_criterios(contenido)
                 except ValueError as error:
                     return {'respuesta': str(error)}
                 bloques[-1] = (*bloques[-1], reglas)
             elif len(bloques) == 4:
                 return {'respuesta': 'Usa hasta cuatro bloques de datos.'}
             else:
-                bloques.append((formato, bloque[2]))
-            cuerpo = cuerpo[bloque.end():].strip()
+                bloques.append((formato, contenido))
     elif cuerpo:
         bloques.append(('', cuerpo))
     if not bloques or any(not bloque[1].strip() for bloque in bloques):

@@ -6,22 +6,33 @@ import sys
 from pathlib import Path
 
 
+def leer_bloque_delimitado(texto):
+    apertura = re.match(r"(`{3,}|~{3,})([\w-]*)[ \t]*\r?\n", texto)
+    if not apertura:
+        return None
+    cerca, lenguaje = apertura.groups()
+    cierre = re.compile(r"^" + cerca[0] + "{" + str(len(cerca)) + r",}[ \t]*(?=\r?$)", re.M).search(texto, apertura.end())
+    if not cierre:
+        return None
+    return lenguaje.lower(), texto[apertura.end():cierre.start()], texto[cierre.end():].lstrip()
+
+
 def verificar_fragmento(pregunta):
-    cabecera, marca, resto = pregunta.partition("```")
+    marca = re.search(r"`{3,}|~{3,}", pregunta)
     if not marca or not re.fullmatch(
         r"(?:¿?)(?:comprueba|verifica|valida|revisa) (?:la sintaxis(?: de| del)? )?"
         r"(?:(?:este|el|mi) )?(?:código|codigo|fragmento|script)(?: (?:de |en )?python)?[?:.\s]*",
-        cabecera.strip(), re.I
+        pregunta[:marca.start()].strip(), re.I
     ):
         return None
-    lenguaje, salto, bloque = resto.partition("\n")
-    if not salto or lenguaje.strip().casefold() not in {"python", "py", "python3"}:
+    texto = pregunta[marca.start():]
+    if not re.match(r"(?:`{3,}|~{3,})(?:python|py|python3)[ \t]*\r?\n", texto, re.I):
         return None
-    fuente, cierre, siguiente = bloque.partition("```")
-    if not cierre or siguiente.strip() or not fuente.strip():
-        return None
-
-    return comprobar_compilacion(fuente)
+    bloque = leer_bloque_delimitado(texto)
+    if not bloque or bloque[2] or not bloque[1].strip():
+        return {"respuesta": "Incluye un único bloque Python completo para comprobar su sintaxis.",
+                "verificacion_codigo": {"estado": "sin_verificar", "ejecutado": False}}
+    return comprobar_compilacion(bloque[1])
 
 
 def comprobar_compilacion(fuente):
@@ -129,11 +140,10 @@ def reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado):
 def reparar_fragmento(pedido, cliente, modelo):
     if re.match(r"^(?:aura[, :]*)?repara (?:este |el )?(?:c[oó]digo|fragmento|m[oó]dulo) python\b",
                 pedido.strip(), re.I):
-        bloque = re.fullmatch(r"[^\n`]*\n(`{3,})(?:python|py|python3)?[ \t]*\r?\n(.+?)^\1[ \t]*",
-                              pedido.strip(), re.I | re.M | re.S)
-        if not bloque:
+        bloque = leer_bloque_delimitado(pedido.strip().partition("\n")[2])
+        if not bloque or bloque[0] not in ("", "py", "python", "python3") or bloque[2] or not bloque[1].strip():
             return {"respuesta": "Incluye el módulo en un bloque Python delimitado para comprobarlo."}
-        fuente = bloque[2]
+        fuente = bloque[1]
         resultado = comprobar_compilacion(fuente)
         fuente, resultado = reparar_con_modelo(cliente, modelo, [{"role": "user", "content": "Repara la sintaxis del módulo adjunto."}], fuente, resultado)
         return adjuntar_modulo(fuente, resultado)
