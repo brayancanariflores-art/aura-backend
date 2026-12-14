@@ -558,6 +558,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
 
 
 def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, origen=None, automatica=False, retirar=False):
+    reenvio = False
     # Un registro inmutable identifica el plan. Cada resultado se confirma por separado.
     with closing(sqlite3.connect(ruta, timeout=20)) as db:
         with db:
@@ -593,6 +594,7 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                     envio = anterior[0] if anterior and anterior[1] == datos else str(uuid.uuid4())
                 insertada = db.execute("""INSERT INTO revisiones(proyecto,mision,envio,plan) VALUES(?,?,?,?)
                            ON CONFLICT(proyecto,mision,envio) DO NOTHING""", (proyecto,mision,envio,datos)).rowcount
+                reenvio = not insertada
                 if insertada:
                     db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=?', (proyecto, mision))
                     if automatica:
@@ -613,12 +615,24 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                                                     (revision,)).fetchone()[0])
                 if len(resultados) == len(plan):
                     return respuesta_revision(resultados, str(envio), mision, plan)
+                if (automatica or reenvio) and resultados and resultados[-1]['estado'] == 'sin_verificar':
+                    if db.execute('SELECT max(rowid) FROM revisiones WHERE proyecto=? AND mision=?',
+                                  (proyecto, mision)).fetchone()[0] != revision:
+                        raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
+                    db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
+                               (proyecto, mision, envio))
+                    siguiente = len(resultados) + 1
+                    parcial = respuesta_bloques(resultados)
+                    return {**parcial, 'respuesta': parcial['respuesta'] + f'\nEl bloque {siguiente - 1} sigue sin verificar. '
+                            f'Puedes continuar desde el bloque {siguiente} por decisión expresa.',
+                            'revision_espacio': {'id': envio, 'mision': mision, 'accion': 'retomar',
+                                                 'bloque': siguiente}}
                 if automatica and not db.execute('SELECT 1 FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
                                                  (proyecto, mision, envio)).fetchone():
                     raise ConflictoDeEnvio('La recuperación automática de esta revisión ya no está autorizada.')
                 resultados.append(revisar_bloque(*plan[len(resultados)]))
                 db.execute('UPDATE revisiones SET resultados=? WHERE rowid=?',
                            (json.dumps(resultados, ensure_ascii=False), revision))
-                if len(resultados) == len(plan):
+                if len(resultados) == len(plan) or resultados[-1]['estado'] == 'sin_verificar':
                     db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
                                (proyecto, mision, envio))
