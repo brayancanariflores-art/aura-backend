@@ -450,6 +450,42 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(enviar('Retomar espacio de trabajo').json(), corregido)
             herramienta.assert_called_once_with('csv', 'A,B\n1,2\n2,3', {'filas':2})
 
+    def test_relectura_conjunta_recalcula_pendientes(self):
+        import espacio_chat
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        def enviar(texto, proyecto='Proyecto Centinela'):
+            return self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'espacio_proyecto': proyecto})
+        entrada = ('Espacio de trabajo\n```json\nA,B\n1,2\n```\n```criterios-tabla\n{"filas":2}\n```\n'
+                   '```latex\nx^2\n```\n```json\n{"A":1}\n{"A":2}\n```')
+        inicial = enviar(entrada).json()
+        id_base = inicial['revision_espacio']['id']
+        self.servicio.entradas.clear()
+        plan = enviar('Plan revisado del espacio de trabajo').json()
+        self.assertEqual(plan['revision_espacio']['bloques_relectura'], [1, 3])
+        orden = 'Aplicar lectores propuestos de ' + id_base
+        self.assertEqual(enviar(orden, 'Estrella Azul').status_code, 409)
+        verificar = espacio_chat.revisar_bloque
+        def interrumpir(formato, *args):
+            if formato == 'jsonl':
+                raise RuntimeError('Interrupción simulada')
+            return verificar(formato, *args)
+        with patch.object(espacio_chat, 'revisar_bloque', side_effect=interrumpir):
+            with self.assertRaisesRegex(RuntimeError, 'Interrupción simulada'):
+                enviar(orden)
+        self.assertEqual(enviar('Retomar espacio de trabajo').json(), inicial)
+        with patch.object(espacio_chat, 'revisar_bloque', wraps=verificar) as lector:
+            resultado = enviar(orden).json()
+            self.assertEqual(enviar(orden).json(), resultado)
+            self.assertEqual([c.args[0] for c in lector.call_args_list], ['csv', 'jsonl'])
+        self.assertEqual(resultado['espacio'][1], inicial['espacio'][1])
+        self.assertEqual(resultado['espacio'][0]['estado'], 'criterios_incumplidos')
+        siguiente = enviar('Plan revisado del espacio de trabajo').json()
+        self.assertEqual(siguiente['revision_espacio']['bloque'], 1)
+        self.assertNotIn('bloques_relectura', siguiente['revision_espacio'])
+        self.assertFalse(self.servicio.entradas)
+        enviar('Espacio de trabajo\n```latex\ny\n```')
+        self.assertEqual(enviar(orden).status_code, 409)
+
     def test_reseleccion_de_lector_sobre_fuente_guardada(self):
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
         def enviar(texto, proyecto='Proyecto Centinela'):
