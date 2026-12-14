@@ -81,7 +81,7 @@ if ai_client is None:
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
-from espacio_chat import borrador_para_vinculo, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
+from espacio_chat import borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -4139,7 +4139,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     consultar = pregunta.casefold() == 'estado del espacio de trabajo'
     planificar = pregunta.casefold() == 'plan revisado del espacio de trabajo'
     orden_correccion, _, fuente = pregunta.partition('\n')
-    bloque = re.fullmatch(r'(Corregir bloque|Detectar formato del bloque) ([1-4]) de (r-)?([0-9a-fA-F-]{36})', orden_correccion, re.I)
+    bloque = re.fullmatch(r'(Corregir bloque|Detectar formato del bloque|Guardar diagrama) ([1-4]) de (r-)?([0-9a-fA-F-]{36})', orden_correccion, re.I)
     if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar or consultar or planificar or bloque or peticion.espacio_recuperacion:
         proyecto = proyecto_validado(nombre) if nombre else None
         if not proyecto:
@@ -4170,7 +4170,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 raise HTTPException(422, "La detección utiliza el contenido guardado del bloque")
             if not detectar and not fuente.strip():
                 raise HTTPException(422, "Incluye el contenido corregido del bloque")
-            correccion = (origen, int(bloque[2]), None if detectar else fuente)
+            correccion = (origen, int(bloque[2]), None if detectar else fuente, bloque[1].casefold() == "guardar diagrama")
         plan = None if retomar or correccion else plan_espacio(pregunta)
         if not retomar and not correccion and not isinstance(plan, list):
             raise HTTPException(422, (plan or {}).get('respuesta', 'Indica los bloques que quieres revisar'))
@@ -4182,6 +4182,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                                             retirar=bool(referencia and referencia[1].casefold() == "desactivar recuperación"))
         except ConflictoDeEnvio as error:
             raise HTTPException(409, str(error)) from error
+        except DiagramaInvalido as error:
+            raise HTTPException(422, str(error)) from error
         return {**resultado, 'espacio_proyecto': proyecto}
     espacio = resolver_espacio(pregunta)
     if espacio is not None:

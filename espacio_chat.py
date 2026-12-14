@@ -587,11 +587,18 @@ def respuesta_revision(resultados, envio, mision, plan):
     return {**respuesta_bloques(resultados), 'revision_espacio': {'id': envio, 'mision': mision, **propuesta_relectura(resultados)}}
 
 
-def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
+class DiagramaInvalido(ValueError):
+    pass
+
+
+def corregir_bloque(db, proyecto, mision, origen, numero, fuente, editar_diagrama=False):
     fila = db.execute("""SELECT envio, plan, resultados FROM revisiones
         WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""", (proyecto, mision)).fetchone()
     # Una misma corrección tiene un destino estable incluso si se pierde la respuesta.
-    destino = 'r-' + str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([origen, numero, fuente], ensure_ascii=False)))
+    identidad = [origen, numero, fuente]
+    if editar_diagrama:
+        identidad.append('guardar_diagrama')
+    destino = 'r-' + str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(identidad, ensure_ascii=False)))
     if not fila or fila[0] not in (origen, destino):
         raise ConflictoDeEnvio('La revisión cambió. Retoma el espacio antes de corregir.')
     plan, resultados = json.loads(fila[1]), json.loads(fila[2])
@@ -604,7 +611,12 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
         raise ConflictoDeEnvio('Esta revisión no tiene una propuesta de relectura conjunta.')
     for numero_bloque in numeros:
         indice = numero_bloque - 1
-        if resultados[indice]['estado'] not in ('requiere_revision', 'error_sintaxis', 'criterios_incumplidos'):
+        if editar_diagrama:
+            if plan[indice][0] != 'dependencias':
+                raise DiagramaInvalido('El bloque elegido debe ser un diagrama de dependencias.')
+            if fuente == plan[indice][1] and resultados[indice]['estado'] == 'orden_comprobado':
+                return respuesta_revision(resultados, origen, mision, plan)
+        elif resultados[indice]['estado'] not in ('requiere_revision', 'error_sintaxis', 'criterios_incumplidos'):
             raise ConflictoDeEnvio('El bloque elegido ya tiene un resultado sin errores pendientes.')
         if fuente is None:
             sugerido = lector_alternativo(*plan[indice][:2])
@@ -616,6 +628,8 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
         else:
             plan[indice][1] = fuente
         resultados[indice] = revisar_bloque(*plan[indice])
+        if editar_diagrama and resultados[indice]['estado'] != 'orden_comprobado':
+            raise DiagramaInvalido(resultados[indice]['detalle'])
     db.execute("""INSERT INTO revisiones(proyecto,mision,envio,plan,resultados) VALUES(?,?,?,?,?)""",
                (proyecto, mision, destino, json.dumps(plan, ensure_ascii=False),
                 json.dumps(resultados, ensure_ascii=False)))
