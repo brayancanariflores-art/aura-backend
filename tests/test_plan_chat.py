@@ -450,6 +450,23 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(enviar('Retomar espacio de trabajo').json(), corregido)
             herramienta.assert_called_once_with('csv', 'A,B\n1,2\n2,3', {'filas':2})
 
+    def test_reseleccion_de_lector_sobre_fuente_guardada(self):
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        def enviar(texto, proyecto='Proyecto Centinela'):
+            return self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'espacio_proyecto': proyecto})
+        inicial = enviar('Espacio de trabajo\n```json\nA,B\n1,2\n```\n'
+                         '```criterios-tabla\n{"filas":2}\n```\n```latex\nx^2\n```').json()
+        orden = 'Detectar formato del bloque 1 de ' + inicial['revision_espacio']['id']
+        self.assertEqual(inicial['espacio'][0]['estado'], 'requiere_revision')
+        self.assertEqual(enviar(orden, 'Estrella Azul').status_code, 409)
+        nueva = enviar(orden).json()
+        tabla = nueva['espacio'][0]
+        self.assertEqual((tabla['herramienta'], tabla['estado']), ('csv', 'criterios_incumplidos'))
+        self.assertEqual(tabla['filas'], [['1', '2']])
+        self.assertEqual(nueva['espacio'][1], inicial['espacio'][1])
+        self.assertEqual(enviar(orden).json(), nueva)
+        self.assertEqual(enviar(orden.replace('bloque 1', 'bloque 2')).status_code, 409)
+
     def test_chat_cambia_lector_segun_diagnostico(self):
         def revisar(formato, contenido):
             texto = ('Espacio de trabajo\n```' + formato + '\n' + contenido +
