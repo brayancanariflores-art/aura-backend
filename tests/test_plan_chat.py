@@ -681,6 +681,44 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual([e['diagrama']['revision'] for e in final['evidencias']], [origen, origen, nueva, nueva])
 
 
+    def test_cambio_de_alcance_exige_elegir_tareas_de_nuevo(self):
+        proyecto = 'Estrella Azul'
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        tareas = [self.aura.guardar_tarea(proyecto, n)['id'] for n in ('Comprobar tabla', 'Firmar tabla')]
+        def chat(texto):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'espacio_proyecto': proyecto})
+            r.raise_for_status()
+            return r.json()
+        def espacio(diagrama, filas):
+            return chat(f'Espacio de trabajo\n```dependencias\n{diagrama}\n```\n'
+                        f'```csv\nA,B\n1,2\n```\n```criterios-tabla\n{{"filas":{filas}}}\n```')['revision_espacio']['id']
+        origen = espacio(' -> '.join(tareas), 2)
+        eid = str(uuid.uuid4())
+        self.chat.post('/autonomia/ejecuciones', headers=self.headers, json={
+            'id_envio': eid, 'proyecto': proyecto, 'modo': 'continuo', 'confirmar': True,
+            'diagrama': {'revision': origen, 'bloque': 1}, 'afirmaciones': [
+                {'tarea_id': tareas[0], 'estado_afirmado': 'pendiente', 'bloque_evidencia': 2}]}).raise_for_status()
+        motor = self.aura.ejecuciones
+        anterior = motor.obtener(eid)
+        self.addCleanup(motor.control, eid, 'cancelar', anterior['revision'])
+        nueva = espacio(' -> '.join(reversed(tareas)), 1)
+        actual = motor.ultima_del_proyecto(proyecto, revisar_bloqueo=True)['comprobacion_actual']
+        self.assertEqual(actual['diagrama_para_preparar'], {'revision': nueva, 'bloque': 1})
+        self.assertEqual(actual['cambios_alcance'], [
+            'Bloque 1: cambió la fuente del diagrama de dependencias.',
+            'Bloque 2: filas exigidas de 2 a 1.'])
+        self.assertNotIn('revision_propuesta', actual)
+        respuesta = chat('Plan revisado del espacio de trabajo')['respuesta']
+        for cambio in actual['cambios_alcance']:
+            self.assertIn(cambio, respuesta)
+        # Corregir después la tabla no convierte las nuevas dependencias en un alcance autorizado.
+        cambiada = espacio(' -> '.join(reversed(tareas)), 3)
+        corregida = chat('Corregir bloque 2 de ' + cambiada + '\nA,B\n1,2\n3,4\n5,6')['revision_espacio']['id']
+        renovar = self.chat.post(f'/autonomia/ejecuciones/{eid}/revision-espacio', headers=self.headers,
+                                 json={'revision': anterior['revision'], 'destino': corregida, 'confirmar': True})
+        self.assertEqual(renovar.status_code, 409)
+        self.assertEqual(motor.obtener(eid), anterior)
+
     def test_continuo_verifica_pasos_disponibles_durante_espera(self):
         proyecto = 'Proyecto Centinela'
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
