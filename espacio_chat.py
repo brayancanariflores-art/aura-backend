@@ -466,6 +466,10 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
                 decision['recuperacion_automatica'] = True
                 pasos.append('Recuperación de esta revisión autorizada al reiniciar el servidor.')
             pasos.append(f'Siguiente paso: continuar desde el bloque {bloque} con las herramientas locales.')
+        elif relectura := propuesta_relectura(resultados):
+            decision = relectura
+            numeros = ', '.join(map(str, decision['bloques_relectura']))
+            pasos.append(f'Siguiente paso: verificar los bloques {numeros} con los lectores propuestos sobre el contenido guardado.')
         elif corregir:
             bloque = corregir[0]
             decision = {'accion': 'corregir', 'bloque': bloque}
@@ -488,11 +492,17 @@ class ConflictoDeEnvio(ValueError):
     pass
 
 
+def propuesta_relectura(resultados):
+    bloques = [n for n, r in enumerate(resultados, 1)
+               if r.get('estado') == 'requiere_revision' and r.get('lector_sugerido') in ('csv', 'json', 'jsonl', 'markdown')]
+    return {'accion': 'releer', 'bloques_relectura': bloques} if len(bloques) >= 2 else {}
+
+
 def respuesta_revision(resultados, envio, mision, plan):
     # El editor recibe la fuente exacta, incluso al retomar revisiones anteriores.
     resultados = [{**r, 'fuente': bloque[1]} if r['estado'] == 'criterios_incumplidos' else r
                   for r, bloque in zip(resultados, plan, strict=True)]
-    return {**respuesta_bloques(resultados), 'revision_espacio': {'id': envio, 'mision': mision}}
+    return {**respuesta_bloques(resultados), 'revision_espacio': {'id': envio, 'mision': mision, **propuesta_relectura(resultados)}}
 
 
 def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
@@ -505,19 +515,25 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
     plan, resultados = json.loads(fila[1]), json.loads(fila[2])
     if fila[0] == destino:
         return respuesta_revision(resultados, destino, mision, plan)
-    if len(resultados) != len(plan) or not 1 <= numero <= len(plan):
+    if len(resultados) != len(plan) or (numero is not None and not 1 <= numero <= len(plan)):
         raise ConflictoDeEnvio('Retoma la revisión y selecciona un bloque disponible.')
-    indice = numero - 1
-    if resultados[indice]['estado'] not in ('requiere_revision', 'error_sintaxis', 'criterios_incumplidos'):
-        raise ConflictoDeEnvio('El bloque elegido ya tiene un resultado sin errores pendientes.')
-    if fuente is None:
-        sugerido = lector_alternativo(*plan[indice][:2])
-        if resultados[indice]['estado'] != 'requiere_revision' or not sugerido:
-            raise ConflictoDeEnvio('No hay otro lector de tabla aplicable a este bloque.')
-        plan[indice][0] = sugerido
-    else:
-        plan[indice][1] = fuente
-    resultados[indice] = revisar_bloque(*plan[indice])
+    numeros = [numero] if numero is not None else propuesta_relectura(resultados).get('bloques_relectura', [])
+    if not numeros:
+        raise ConflictoDeEnvio('Esta revisión no tiene una propuesta de relectura conjunta.')
+    for numero_bloque in numeros:
+        indice = numero_bloque - 1
+        if resultados[indice]['estado'] not in ('requiere_revision', 'error_sintaxis', 'criterios_incumplidos'):
+            raise ConflictoDeEnvio('El bloque elegido ya tiene un resultado sin errores pendientes.')
+        if fuente is None:
+            sugerido = lector_alternativo(*plan[indice][:2])
+            if resultados[indice]['estado'] != 'requiere_revision' or not sugerido:
+                raise ConflictoDeEnvio('No hay otro lector de tabla aplicable a este bloque.')
+            if numero is None and sugerido != resultados[indice].get('lector_sugerido'):
+                raise ConflictoDeEnvio('La propuesta de lectura cambió. Revisa el bloque individualmente.')
+            plan[indice][0] = sugerido
+        else:
+            plan[indice][1] = fuente
+        resultados[indice] = revisar_bloque(*plan[indice])
     db.execute("""INSERT INTO revisiones(proyecto,mision,envio,plan,resultados) VALUES(?,?,?,?,?)""",
                (proyecto, mision, destino, json.dumps(plan, ensure_ascii=False),
                 json.dumps(resultados, ensure_ascii=False)))

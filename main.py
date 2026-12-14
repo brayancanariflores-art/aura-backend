@@ -4031,7 +4031,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             proyecto = proyecto_validado(bloqueo[1])
             if proyecto:
                 return {'respuesta': consultar_bloqueo_proyecto(proyecto)}
-    referencia = re.fullmatch(r'(Retomar revisión|Desactivar recuperación) ((?:r-)?[a-f0-9-]{36})', pregunta, re.I)
+    referencia = re.fullmatch(r'(Retomar revisión|Desactivar recuperación|Aplicar lectores propuestos de) ((?:r-)?[a-f0-9-]{36})', pregunta, re.I)
     retomar = bool(referencia) or pregunta.casefold() == 'retomar espacio de trabajo'
     consultar = pregunta.casefold() == 'estado del espacio de trabajo'
     planificar = pregunta.casefold() == 'plan revisado del espacio de trabajo'
@@ -4055,6 +4055,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             return {'respuesta': 'Todavía no hay una revisión guardada en este espacio.', **estado,
                     'espacio_proyecto': proyecto}
         correccion = None
+        if referencia and referencia[1].casefold() == 'aplicar lectores propuestos de':
+            correccion = (referencia[2].lower(), None, None)
         if bloque:
             try:
                 origen = (bloque[3] or '').lower() + str(uuid.UUID(bloque[4]))
@@ -4696,8 +4698,8 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
                 diagnostico += " AURA volverá a comprobarlos cuando se complete una tarea del proyecto."
         nota = encabezado + "\n" + diagnostico
         resumen = nota + ("\n" + resumen if resumen else "")
-    revision_tabla = estado_espacio.get('revision_espacio', {}).get('revision_de_tabla')
-    if (contraste or revision_tabla) and normalizar_recuerdo(pregunta) == normalizar_recuerdo(f'Plan revisado para {proyecto}'):
+    revision = estado_espacio.get('revision_espacio', {})
+    if (contraste or revision.get('revision_de_tabla') or revision.get('bloques_relectura')) and normalizar_recuerdo(pregunta) == normalizar_recuerdo(f'Plan revisado para {proyecto}'):
         return f"Plan de recuperación para {proyecto}\n" + resumen
     try:
         tareas = listar_tareas(proyecto, None)
