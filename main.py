@@ -3005,7 +3005,7 @@ class PeticionVerificarHechos(BaseModel):
     afirmaciones: list[AfirmacionEstadoTarea] = Field(min_length=1, max_length=20)
 
 
-def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id):
+def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_evidencia=None):
     fila = conn.execute("""SELECT envio, resultados FROM espacio.revisiones
         WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
         (proyecto, referencia.get('mision', ''))).fetchone()
@@ -3022,7 +3022,28 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id):
     vinculadas = vincular_pasos(diagrama, [dict(id=i, descripcion=d, estado=e) for i, d, e in filas])
     for tarea, faltan in evaluar_requisitos(diagrama, vinculadas):
         if tarea['id'] == tarea_id:
-            return {'motivo': 'requisitos_pendientes', 'requisitos_faltantes': faltan} if faltan else {}
+            if faltan:
+                return {'motivo': 'requisitos_pendientes', 'requisitos_faltantes': faltan}
+            nombre = next(n for n, t in vinculadas.items() if t['id'] == tarea_id)
+            dependencias = diagrama['dependencias']
+            pendientes = list(dependencias[nombre])
+            ancestros = set()
+            while pendientes:
+                previo = pendientes.pop()
+                if previo not in ancestros:
+                    ancestros.add(previo)
+                    pendientes.extend(dependencias[previo])
+            datos = {'tareas_previas': sorted(vinculadas[a]['id'] for a in ancestros)}
+            if bloque_evidencia is not None:
+                r = resultados[bloque_evidencia - 1] if bloque_evidencia <= len(resultados) else {}
+                estado = r.get('estado', 'sin_verificar')
+                datos['resultado_bloque'] = estado
+                if (r.get('tipo'), estado) not in {
+                    ('tabla', 'criterios_cumplidos'), ('tabla', 'estructura_comprobada'),
+                    ('codigo', 'compila'), ('dependencias', 'orden_comprobado')
+                }:
+                    datos['motivo'] = 'bloque_sin_evidencia'
+            return datos
     return {'motivo': 'tarea_sin_vinculo'}
 
 
@@ -3043,12 +3064,14 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
             conn.execute('ATTACH DATABASE ? AS espacio', (espacios,))
         conn.execute("BEGIN")
         bloqueos = {}
-        for paso in vinculadas:
+        for indice, paso in enumerate(afirmaciones):
+            if 'diagrama' not in paso:
+                continue
             try:
-                bloqueo = diagnostico_bloqueo_diagrama(conn, proyecto, paso['diagrama'], paso['tarea_id'])
+                bloqueo = diagnostico_bloqueo_diagrama(conn, proyecto, paso['diagrama'], paso['tarea_id'], paso.get('bloque_evidencia'))
             except (ValueError, KeyError, TypeError, IndexError, AttributeError):
                 bloqueo = {'motivo': 'diagrama_no_vigente'}
-            bloqueos[paso['tarea_id']] = bloqueo
+            bloqueos[indice] = bloqueo
         filas = conn.execute(
             f"SELECT id, descripcion, estado, creado, completado FROM tareas "
             f"WHERE proyecto=? COLLATE NOCASE AND id IN ({marcadores})",
@@ -3064,8 +3087,8 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
         estado_afirmado = afirmacion["estado_afirmado"]
         registro = reales.get(tarea_id)
         motivo = None
-        bloqueo = bloqueos.get(tarea_id) or {}
-        if bloqueo:
+        bloqueo = bloqueos.get(indice) or {}
+        if bloqueo.get('motivo'):
             veredicto = 'registro_no_disponible'
             registro = None
         elif registro is None:
@@ -3081,6 +3104,7 @@ def verificar_estados_sqlite(proyecto: str, afirmaciones: list[dict]):
         resultados.append({
             "indice": indice,
             "tarea_id": tarea_id,
+            **({"bloque_evidencia": afirmacion["bloque_evidencia"]} if "bloque_evidencia" in afirmacion else {}),
             **({"diagrama": afirmacion["diagrama"]} if "diagrama" in afirmacion else {}),
             "estado_afirmado": estado_afirmado,
             "veredicto": veredicto,
@@ -5182,7 +5206,12 @@ class ReferenciaDiagrama(BaseModel):
     mision: str = Field(default='', max_length=100)
 
 
+class AfirmacionConEvidencia(AfirmacionEstadoTarea):
+    bloque_evidencia: int | None = Field(default=None, ge=1, le=4, strict=True)
+
+
 class AutorizacionComprobaciones(PeticionVerificarHechos):
+    afirmaciones: list[AfirmacionConEvidencia] = Field(min_length=1, max_length=20)
     diagrama: ReferenciaDiagrama | None = None
     id_envio: uuid.UUID
     modo: str = Field(pattern=r'^(supervisado|continuo)$')
@@ -5213,7 +5242,9 @@ def autorizar_comprobaciones(p: AutorizacionComprobaciones, trabajos: Background
     proyecto = proyecto_validado(p.proyecto)
     if not proyecto:
         raise HTTPException(422, 'Se requiere un proyecto registrado')
-    alcance = [a.model_dump() for a in p.afirmaciones]
+    alcance = [a.model_dump(exclude_none=True) for a in p.afirmaciones]
+    if not p.diagrama and any('bloque_evidencia' in paso for paso in alcance):
+        raise HTTPException(422, 'Vincula la evidencia a una revisión del proyecto.')
     if p.diagrama:
         if p.diagrama.mision and cargar_mision_agente(p.diagrama.mision)['proyecto'] != proyecto:
             raise HTTPException(404, 'Misión no encontrada')

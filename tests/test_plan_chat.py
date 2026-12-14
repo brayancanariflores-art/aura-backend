@@ -8,7 +8,7 @@ import os
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -71,7 +71,16 @@ class ChatPrivado(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('aura_temporal', ruta)
         cls.aura = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.aura)
-        cls.chat = cls.enterClassContext(TestClient(cls.aura.app))
+        # La recuperación real debe acabar antes de cambiar las rutas SQLite en cada caso.
+        terminada = Event()
+        recuperar = cls.aura.ejecuciones.recuperar
+        def recuperar_al_inicio():
+            recuperar()
+            terminada.set()
+        with patch.object(cls.aura.ejecuciones, 'recuperar', side_effect=recuperar_al_inicio):
+            cls.chat = cls.enterClassContext(TestClient(cls.aura.app))
+            if not terminada.wait(10):
+                raise RuntimeError('No terminó la recuperación de la base temporal')
         cls.headers = {'Authorization': 'Bearer solo-pruebas'}
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
@@ -625,6 +634,32 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(tabla['herramienta'], 'json')
         self.assertIn('Cantidad de filas: cumple', enviar('Estado del espacio de trabajo').json()['respuesta'])
         modelo.assert_not_called()
+
+    def test_continuo_exige_evidencia_del_bloque_autorizado(self):
+        proyecto = 'Proyecto Centinela'
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        primera, segunda, dependiente = [self.aura.guardar_tarea(proyecto, t)['id'] for t in ('Revisar medidas', 'Revisar código', 'Cerrar revisión')]
+        self.chat.post('/tareas/' + primera + '/completar', headers=self.headers).raise_for_status()
+        def chat(texto):
+            return self.chat.post('/chat', headers=self.headers, json={'texto':texto,'espacio_proyecto':proyecto}).json()
+        revision = chat(f'Espacio de trabajo\n```dependencias\n{primera} -> {dependiente}\n{segunda}\n```\n'
+                        '```csv\nA,B\n1,2\n```\n```criterios-tabla\n{"filas":2}\n```\n```python\nx=3\n```')
+        eid = str(uuid.uuid4())
+        pedido = dict(id_envio=eid, proyecto=proyecto, modo='continuo', confirmar=True,
+            afirmaciones=[{'tarea_id':t,'estado_afirmado':'completada' if t == primera else 'pendiente','bloque_evidencia':n}
+                          for t,n in ((primera,2),(segunda,3),(dependiente,3))])
+        def autorizar():
+            return self.chat.post('/autonomia/ejecuciones', headers=self.headers, json=pedido)
+        pedido['diagrama'] = {'revision':revision['revision_espacio']['id'],'bloque':1}
+        autorizar().raise_for_status()
+        resultado = self.aura.ejecuciones.obtener(eid)
+        self.assertEqual(resultado['estado'], 'bloqueada')
+        self.assertEqual([e['resultado_bloque'] for e in resultado['evidencias']], ['criterios_incumplidos','compila'])
+        self.assertEqual([p['tarea_id'] for p in resultado['pendientes']], [primera, dependiente])
+        self.assertIn('bloque 2', chat('Plan revisado del espacio de trabajo')['respuesta'])
+        pedido.pop('diagrama')
+        self.assertEqual(autorizar().status_code, 422)
+        self.aura.ejecuciones.control(eid, 'cancelar', resultado['revision'])
 
     def test_continuo_verifica_pasos_disponibles_durante_espera(self):
         proyecto = 'Proyecto Centinela'
