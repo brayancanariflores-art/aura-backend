@@ -88,6 +88,14 @@ class Ejecuciones:
 
     def _comprobacion_actual(self, fila, paso):
         actual = self._evidencia_paso(fila, paso)
+        candidata = actual.pop('revision_candidata', None)
+        if candidata and fila['estado'] == 'bloqueada':
+            propuesta = {**paso, 'diagrama': {**paso['diagrama'], 'revision': candidata}}
+            nueva = self._evidencia_paso(fila, propuesta)
+            if nueva['veredicto'] == 'verificada':
+                actual.update(revision_propuesta=candidata, resultado_propuesto=nueva['resultado_bloque'],
+                              orientacion='El bloque corregido permite verificar el paso. Autoriza la nueva revisión desde el seguimiento.')
+                return actual
         if actual['veredicto'] == 'sin_registro_en_proyecto':
             actual['orientacion'] = 'Comprueba el identificador de la tarea en el listado de este proyecto.'
         elif actual['veredicto'] == 'registro_no_disponible':
@@ -127,11 +135,35 @@ class Ejecuciones:
         # El alcance original sigue identificando los reenvíos de la autorización.
         alcance = json.loads(fila['alcance'])
         for evento in db.execute("""
-                SELECT detalle FROM historial_ejecucion WHERE ejecucion=? AND evento='paso_corregido'
+                SELECT evento, detalle FROM historial_ejecucion WHERE ejecucion=? AND evento IN ('paso_corregido','revision_aceptada')
                 ORDER BY revision""", (fila['id'],)):
-            cambio = json.loads(evento[0])
-            alcance[cambio['paso'] - 1]['estado_afirmado'] = cambio['nuevo']
+            cambio = json.loads(evento[1])
+            if evento[0] == 'revision_aceptada':
+                for numero in cambio['pasos']:
+                    alcance[numero - 1]['diagrama']['revision'] = cambio['destino']
+            else:
+                alcance[cambio['paso'] - 1]['estado_afirmado'] = cambio['nuevo']
         return alcance
+
+    def renovar_revision(self, eid, revision, destino, confirmar):
+        with self.conectar() as db:
+            db.execute('BEGIN IMMEDIATE' if confirmar else 'BEGIN')
+            fila = self._fila(db, eid)
+            if revision != fila['revision'] or fila['estado'] != 'bloqueada':
+                raise HTTPException(409, 'Consulta el bloqueo vigente antes de decidir.')
+            alcance = self._alcance_vigente(db, fila)
+            indice = fila['siguiente']
+            paso = alcance[indice]
+            if self._comprobacion_actual(fila, paso).get('revision_propuesta') != destino:
+                raise HTTPException(409, 'La revisión propuesta ya no permite verificar este paso.')
+            anticipados = self._anticipados(db, fila)
+            pasos = [n for n, p in enumerate(alcance[indice:], indice + 1)
+                     if n not in anticipados and p.get('diagrama') == paso['diagrama']]
+            detalle = {'pasos': pasos, 'origen': paso['diagrama']['revision'], 'destino': destino}
+            if not confirmar:
+                return {'estado': 'vista_previa', 'revision': revision, **detalle}
+            self._registrar(db, fila, 'bloqueada', indice, 'revision_aceptada', detalle)
+        return self.obtener(eid)
 
     def corregir(self, eid, paso, nuevo, revision, confirmar):
         with self.conectar() as db:
@@ -182,6 +214,8 @@ class Ejecuciones:
             return None
         evidencia = {**afirmacion, 'paso': numero or fila['siguiente'] + 1, 'veredicto': dato['veredicto'],
                      'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
+        if 'revision_candidata' in dato:
+            evidencia['revision_candidata'] = dato['revision_candidata']
         if 'resultado_bloque' in dato:
             evidencia['resultado_bloque'] = dato['resultado_bloque']
         if dato.get('motivo'):

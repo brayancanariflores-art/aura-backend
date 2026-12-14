@@ -3006,11 +3006,23 @@ class PeticionVerificarHechos(BaseModel):
 
 
 def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_evidencia=None):
-    fila = conn.execute("""SELECT envio, resultados FROM espacio.revisiones
-        WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
-        (proyecto, referencia.get('mision', ''))).fetchone()
+    ambito = (proyecto, referencia.get('mision', ''))
+    fila = conn.execute("""SELECT envio, resultados, plan FROM espacio.revisiones
+        WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""", ambito).fetchone()
     if not fila or fila[0] != referencia['revision']:
-        return {'motivo': 'diagrama_no_vigente'}
+        bloqueo = {'motivo': 'diagrama_no_vigente'}
+        if fila and bloque_evidencia and fila[0].startswith('r-') and bloque_evidencia != referencia['bloque']:
+            origen = conn.execute("""SELECT plan FROM espacio.revisiones
+                WHERE proyecto=? AND mision=? AND envio=?""", (*ambito, referencia['revision'])).fetchone()
+            if origen:
+                original, nuevo = json.loads(origen[0]), json.loads(fila[2])
+                indice = bloque_evidencia - 1
+                if len(original) == len(nuevo) and indice < len(nuevo):
+                    # Únicamente puede variar la fuente del bloque vinculado.
+                    original[indice][1] = nuevo[indice][1]
+                    if original == nuevo:
+                        bloqueo['revision_candidata'] = fila[0]
+        return bloqueo
     resultados = json.loads(fila[1])
     bloque = referencia['bloque']
     if bloque > len(resultados):
@@ -5230,6 +5242,18 @@ class CorreccionComprobacion(BaseModel):
     revision: int = Field(ge=0)
     estado_esperado: str = Field(pattern=r'^(pendiente|completada)$')
     confirmar: bool = False
+
+
+class DecisionRevisionEspacio(BaseModel):
+    model_config = {'extra': 'forbid'}
+    revision: int = Field(ge=0)
+    destino: str = Field(pattern=r'^r-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+    confirmar: bool = False
+
+
+@app.post('/autonomia/ejecuciones/{eid}/revision-espacio')
+def autorizar_revision_espacio(eid: uuid.UUID, p: DecisionRevisionEspacio, _auth=Depends(autorizar)):
+    return ejecuciones.renovar_revision(str(eid), p.revision, p.destino, p.confirmar)
 
 
 @app.post('/autonomia/ejecuciones/{eid}/correccion')
