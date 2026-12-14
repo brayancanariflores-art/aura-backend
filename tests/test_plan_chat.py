@@ -471,7 +471,18 @@ class ChatPrivado(unittest.TestCase):
             faltantes = bloqueada['evidencias'][-1].get('requisitos_faltantes')
             self.assertEqual(faltantes, [{'nombre': 'Preparar ensayo aislado', 'tarea_id': previo,
                                           'estado': 'pendiente'}])
+            def lectura():
+                return self.chat.get(ruta, headers=self.headers, params={
+                    'proyecto': proyecto, 'revisar_bloqueo': True}).json()['ejecucion']
+            self.assertEqual(lectura()['comprobacion_actual']['requisitos_faltantes'], faltantes)
             self.chat.post('/tareas/' + previo + '/completar', headers=self.headers).raise_for_status()
+            vigente = lectura()
+            self.assertEqual(vigente['comprobacion_actual']['veredicto'], 'verificada')
+            self.assertEqual(vigente['historial'], bloqueada['historial'])
+            with patch.object(self.aura.ai_client.chat.completions, 'create', side_effect=AssertionError('Modelo')):
+                respuesta = chat('¿Sigue bloqueado?')['respuesta']
+            self.assertIn('Puedes reanudar', respuesta)
+            self.assertEqual(motor.obtener(eid), bloqueada)
             espera = control('reanudar', bloqueada['revision'])
             fin = control('aprobar', espera['revision'])
             self.assertEqual(fin['estado'], 'finalizada')
