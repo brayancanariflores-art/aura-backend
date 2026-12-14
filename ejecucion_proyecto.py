@@ -96,7 +96,12 @@ class Ejecuciones:
                 actual.update(revision_propuesta=candidata, resultado_propuesto=nueva['resultado_bloque'],
                               orientacion='El bloque corregido permite verificar el paso. Autoriza la nueva revisión desde el seguimiento.')
                 return actual
-        if actual['veredicto'] == 'sin_registro_en_proyecto':
+        if actual.get('cambios_alcance'):
+            siguiente = ('Para usar la revisión actual, cancela la ejecución anterior y elige las tareas de un nuevo alcance.'
+                         if actual.get('diagrama_para_preparar') else
+                         'Revisa el diagrama en el espacio de trabajo antes de preparar otro alcance.')
+            actual['orientacion'] = ' '.join([*actual['cambios_alcance'], siguiente])
+        elif actual['veredicto'] == 'sin_registro_en_proyecto':
             actual['orientacion'] = 'Comprueba el identificador de la tarea en el listado de este proyecto.'
         elif actual['veredicto'] == 'registro_no_disponible':
             actual['orientacion'] = {
@@ -214,8 +219,9 @@ class Ejecuciones:
             return None
         evidencia = {**afirmacion, 'paso': numero or fila['siguiente'] + 1, 'veredicto': dato['veredicto'],
                      'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
-        if 'revision_candidata' in dato:
-            evidencia['revision_candidata'] = dato['revision_candidata']
+        for campo in ('revision_candidata', 'cambios_alcance', 'diagrama_para_preparar'):
+            if campo in dato:
+                evidencia[campo] = dato[campo]
         if 'resultado_bloque' in dato:
             evidencia['resultado_bloque'] = dato['resultado_bloque']
         if dato.get('motivo'):

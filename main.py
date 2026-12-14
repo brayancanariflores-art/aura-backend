@@ -3005,23 +3005,64 @@ class PeticionVerificarHechos(BaseModel):
     afirmaciones: list[AfirmacionEstadoTarea] = Field(min_length=1, max_length=20)
 
 
+def cambios_del_plan(original, nuevo):
+    cambios = []
+    for i in range(max(len(original), len(nuevo))):
+        prefijo = f'Bloque {i + 1}: '
+        if i >= len(original):
+            cambios.append(prefijo + 'añadido.')
+            continue
+        if i >= len(nuevo):
+            cambios.append(prefijo + 'retirado.')
+            continue
+        formato, fuente, *reglas = original[i]
+        formato_nuevo, fuente_nueva, *reglas_nuevas = nuevo[i]
+        if formato != formato_nuevo:
+            cambios.append(prefijo + 'cambió el formato.')
+        if fuente != fuente_nueva:
+            descripcion = ('cambió la fuente del diagrama de dependencias.'
+                           if formato == formato_nuevo == 'dependencias' else 'cambió el contenido.')
+            cambios.append(prefijo + descripcion)
+        antes = reglas[0] if reglas else {}
+        despues = reglas_nuevas[0] if reglas_nuevas else {}
+        if antes.get('filas') != despues.get('filas'):
+            cambios.append(prefijo + f"filas exigidas de {antes.get('filas', 'sin criterio')} a {despues.get('filas', 'sin criterio')}.")
+        if antes.get('columnas') != despues.get('columnas'):
+            cambios.append(prefijo + 'cambió la lista de columnas obligatorias.')
+    return cambios
+
+
 def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_evidencia=None):
     ambito = (proyecto, referencia.get('mision', ''))
     fila = conn.execute("""SELECT envio, resultados, plan FROM espacio.revisiones
         WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""", ambito).fetchone()
     if not fila or fila[0] != referencia['revision']:
         bloqueo = {'motivo': 'diagrama_no_vigente'}
-        if fila and bloque_evidencia and fila[0].startswith('r-') and bloque_evidencia != referencia['bloque']:
-            origen = conn.execute("""SELECT plan FROM espacio.revisiones
-                WHERE proyecto=? AND mision=? AND envio=?""", (*ambito, referencia['revision'])).fetchone()
-            if origen:
-                original, nuevo = json.loads(origen[0]), json.loads(fila[2])
-                indice = bloque_evidencia - 1
-                if len(original) == len(nuevo) and indice < len(nuevo):
-                    # Únicamente puede variar la fuente del bloque vinculado.
-                    original[indice][1] = nuevo[indice][1]
-                    if original == nuevo:
-                        bloqueo['revision_candidata'] = fila[0]
+        if not fila:
+            return bloqueo
+        origen = conn.execute("""SELECT plan FROM espacio.revisiones
+            WHERE proyecto=? AND mision=? AND envio=?""", (*ambito, referencia['revision'])).fetchone()
+        if not origen:
+            return bloqueo
+        original, nuevo = json.loads(origen[0]), json.loads(fila[2])
+        if not (1 <= len(original) <= 4 and 1 <= len(nuevo) <= 4):
+            return bloqueo
+        if (bloque_evidencia and bloque_evidencia != referencia['bloque'] and fila[0].startswith('r-')
+                and len(original) == len(nuevo) and bloque_evidencia <= len(nuevo)):
+            indice = bloque_evidencia - 1
+            permitido = original[indice].copy()
+            permitido[1] = nuevo[indice][1]
+            if original[:indice] + [permitido] + original[indice + 1:] == nuevo:
+                bloqueo['revision_candidata'] = fila[0]
+                return bloqueo
+        cambios = cambios_del_plan(original, nuevo)
+        if cambios:
+            bloqueo['cambios_alcance'] = cambios
+            indice = referencia['bloque'] - 1
+            resultados = json.loads(fila[1])
+            diagrama = resultados[indice] if indice < len(resultados) else {}
+            if diagrama.get('tipo') == 'dependencias' and diagrama.get('estado') == 'orden_comprobado':
+                bloqueo['diagrama_para_preparar'] = {**referencia, 'revision': fila[0]}
         return bloqueo
     resultados = json.loads(fila[1])
     bloque = referencia['bloque']
