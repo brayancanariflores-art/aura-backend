@@ -371,6 +371,41 @@ class ChatPrivado(unittest.TestCase):
             espacio_chat.recuperar_espacios(ruta)
         self.assertNotIn('recuperacion_automatica', enviar('Estado del espacio de trabajo').json()['revision_espacio'])
 
+    def test_recuperacion_se_detiene_si_falta_evidencia(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        ruta = Path(carpeta) / 'espacios.sqlite3'
+        def enviar(texto, **campos):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela', **campos}).json()
+        envio = str(uuid.uuid4())
+        texto = 'Espacio de trabajo\n```csv\nA,B\n1,2\n```\n```python\nx = 3\n```\n```latex\nx^2\n```'
+        campos = dict(espacio_envio=envio, espacio_recuperacion=True)
+        def interrumpir(_):
+            raise InterruptedError()
+        with patch.dict(espacio_chat.HERRAMIENTAS, python=interrumpir):
+            with self.assertRaises(InterruptedError):
+                enviar(texto, **campos)
+        inconcluso = {'tipo':'codigo', 'estado':'sin_verificar', 'detalle':'Compilador sin respuesta.'}
+        with patch.dict(espacio_chat.HERRAMIENTAS, python=lambda _: inconcluso), patch.object(
+                espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as verificar:
+            espacio_chat.recuperar_espacios(ruta)
+            espacio_chat.recuperar_espacios(ruta)
+            parcial = enviar(texto, **campos)
+            self.assertEqual([r['estado'] for r in parcial['espacio']], ['estructura_comprobada', 'sin_verificar'])
+            decision = parcial['revision_espacio']
+            verificar.assert_called_once_with('python', 'x = 3\n')
+        self.assertEqual((decision['id'], decision['accion'], decision['bloque']), (envio, 'retomar', 3))
+        estado = enviar('Estado del espacio de trabajo')
+        self.assertEqual(estado['revision_espacio']['bloques_sin_verificar'], [2])
+        self.assertNotIn('recuperacion_automatica', estado['revision_espacio'])
+        with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as verificar:
+            final = enviar('Retomar revisión ' + envio)
+            verificar.assert_called_once_with('latex', 'x^2\n')
+        self.assertEqual([r['estado'] for r in final['espacio']],
+                         ['estructura_comprobada', 'sin_verificar', 'presentada'])
+
     def test_decision_de_continuidad_vinculada_a_la_revision(self):
         import espacio_chat
         carpeta = self.enterContext(TemporaryDirectory())
