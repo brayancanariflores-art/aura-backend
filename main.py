@@ -4696,6 +4696,9 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
                 diagnostico = "El registro actual ya coincide. La comprobación automática está pendiente."
             elif contraste.get('motivo') == 'requisitos_pendientes':
                 diagnostico += " AURA volverá a comprobarlos cuando se complete una tarea del proyecto."
+        if contraste.get('pasos_anticipados'):
+            numeros = ', '.join(map(str, contraste['pasos_anticipados']))
+            diagnostico += f" Pasos ya verificados durante la espera: {numeros}."
         nota = encabezado + "\n" + diagnostico
         resumen = nota + ("\n" + resumen if resumen else "")
     revision = estado_espacio.get('revision_espacio', {})

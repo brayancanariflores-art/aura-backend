@@ -626,6 +626,31 @@ class ChatPrivado(unittest.TestCase):
         self.assertIn('Cantidad de filas: cumple', enviar('Estado del espacio de trabajo').json()['respuesta'])
         modelo.assert_not_called()
 
+    def test_continuo_verifica_pasos_disponibles_durante_espera(self):
+        proyecto = 'Proyecto Centinela'
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        previo, dependiente, independiente, otro_dependiente = [self.aura.guardar_tarea(proyecto, n)['id']
+            for n in ('Preparar pieza', 'Medir pieza', 'Revisar inventario', 'Revisar dimensiones')]
+        revision = self.chat.post('/chat', headers=self.headers, json={'espacio_proyecto': proyecto,
+            'texto': f'Espacio de trabajo\n```dependencias\n{previo} -> {dependiente}\n{previo} -> {otro_dependiente}\n{independiente}\n```'}).json()
+        eid = str(uuid.uuid4())
+        pedido = dict(id_envio=eid, proyecto=proyecto, modo='continuo', confirmar=True,
+            afirmaciones=[{'tarea_id': t, 'estado_afirmado': 'pendiente'} for t in (dependiente, independiente, otro_dependiente)],
+            diagrama={'revision': revision['revision_espacio']['id'], 'bloque': 1})
+        self.chat.post('/autonomia/ejecuciones', headers=self.headers, json=pedido).raise_for_status()
+        motor = self.aura.ejecuciones
+        espera = motor.obtener(eid)
+        self.assertEqual(espera['estado'], 'espera_requisitos')
+        self.assertEqual([p['tarea_id'] for p in espera['pendientes']], [dependiente, otro_dependiente])
+        motor.recuperar()
+        self.assertEqual(motor.obtener(eid), espera)
+        plan = self.chat.post('/chat', headers=self.headers, json={'texto':'Plan revisado para ' + proyecto}).json()
+        self.assertIn('Pasos ya verificados durante la espera: 2', plan['respuesta'])
+        self.chat.post('/tareas/' + previo + '/completar', headers=self.headers).raise_for_status()
+        final = motor.obtener(eid)
+        self.assertEqual((final['estado'], final['siguiente'], final['pendientes']), ('finalizada', 3, []))
+        self.assertEqual([e['paso'] for e in final['evidencias'] if e['veredicto'] == 'verificada'], [2, 1, 3])
+
     def test_continuo_retoma_los_requisitos_del_proyecto(self):
         proyecto = 'Proyecto Centinela'
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
