@@ -450,6 +450,36 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(enviar('Retomar espacio de trabajo').json(), corregido)
             herramienta.assert_called_once_with('csv', 'A,B\n1,2\n2,3', {'filas':2})
 
+    def test_chat_reintenta_una_verificacion_local_inconclusa(self):
+        from unittest.mock import Mock
+        import espacio_chat
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'}).json()
+        entrada = 'Espacio de trabajo\n```python\nx = 1\n```\n```latex\nx^2\n```'
+        fallo = {'tipo': 'codigo', 'estado': 'sin_verificar', 'detalle': 'Tiempo agotado.'}
+        correcto = espacio_chat.revisar_python('x = 1')
+        self.servicio.entradas.clear()
+        for segundo in (fallo, correcto):
+            with self.subTest(estado=segundo['estado']), patch.dict(espacio_chat.HERRAMIENTAS,
+                    python=Mock(side_effect=[fallo, segundo])):
+                revision = enviar(entrada)
+                bloque = revision['espacio'][0]
+                self.assertEqual(espacio_chat.HERRAMIENTAS['python'].call_count, 2)
+                self.assertEqual(bloque['estado'], segundo['estado'])
+                self.assertEqual([i['motivo'] for i in bloque['intentos_previos']], ['sin_verificar'])
+                plan = enviar('Plan revisado del espacio de trabajo' if segundo is fallo else 'Estado del espacio de trabajo')
+                if segundo is fallo:
+                    self.assertEqual(plan['revision_espacio']['bloques_sin_verificar'], [1])
+                    self.assertNotIn('La revisión local terminó', plan['respuesta'])
+                else:
+                    self.assertNotIn('bloques_sin_verificar', plan['revision_espacio'])
+                    self.assertIn('reintento', plan['respuesta'])
+                    self.assertNotIn('cambiar de lector', plan['respuesta'])
+                entrada = entrada.replace('x = 1', 'x = 2')
+        self.assertFalse(self.servicio.entradas)
+
     def test_relectura_conjunta_recalcula_pendientes(self):
         import espacio_chat
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))

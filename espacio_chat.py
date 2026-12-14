@@ -238,7 +238,7 @@ def revisar_bloque(formato, texto, criterios=None):
     nombre = formato or ('markdown' if parece_tabla_markdown(lineas) else 'json')
     intentos = []
     # El diagnóstico puede cambiar el lector una vez; un formato explícito es vinculante.
-    for _ in range(2):
+    for intento in range(2):
         herramienta = HERRAMIENTAS.get(nombre)
         if herramienta is None:
             break
@@ -256,7 +256,10 @@ def revisar_bloque(formato, texto, criterios=None):
             else:
                 break
             continue
-        if criterios:
+        if intento == 0 and resultado['estado'] == 'sin_verificar':
+            intentos.append({'herramienta': nombre, 'motivo': 'sin_verificar', 'detalle': resultado['detalle']})
+            continue
+        if criterios and resultado['tipo'] == 'tabla':
             contrastar_tabla(resultado, criterios)
         return {**resultado, 'herramienta': nombre, 'intentos_previos': intentos}
     resultado = dict(tipo='diagnostico', estado='requiere_revision', intentos_previos=intentos,
@@ -429,12 +432,15 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
         pasos = []
         corregir = []
         criterios_pendientes = {}
+        sin_verificar = []
         tareas = None
         for indice in range(total):
             if indice >= len(resultados):
                 detalle = 'Comprobación pendiente. Retoma la revisión para continuar.'
             else:
                 r = resultados[indice]
+                if r['estado'] == 'sin_verificar':
+                    sin_verificar.append(indice + 1)
                 if r['estado'] in ('criterios_incumplidos', 'requiere_revision', 'error_sintaxis'):
                     corregir.append(indice + 1)
                 detalle = descripciones.get((r['tipo'], r['estado']),
@@ -456,7 +462,13 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
                             tareas = leer_tareas(proyecto, None)
                         detalle += ' ' + contrastar_dependencias(r, tareas, mostrar_nombres=mostrar_nombres)
                 if r.get('intentos_previos') and r.get('herramienta') in HERRAMIENTAS:
-                    detalle += f" La herramienta {r['herramienta']} obtuvo el resultado tras cambiar de lector."
+                    if r['intentos_previos'][-1].get('motivo') == 'sin_verificar':
+                        if r['estado'] == 'sin_verificar':
+                            detalle = 'La herramienta local siguió sin emitir un resultado tras el reintento.'
+                        else:
+                            detalle += ' La herramienta local emitió este resultado tras un reintento.'
+                    else:
+                        detalle += f" La herramienta {r['herramienta']} obtuvo el resultado tras cambiar de lector."
             pasos.append(f'Bloque {indice + 1}: {detalle}')
         decision = {}
         if len(resultados) < total:
@@ -477,8 +489,13 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
                 decision['revision_de_tabla'] = True
                 pasos.append(f"Para corregir el bloque {bloque}: {criterios_pendientes[bloque]}")
             pasos.append(f'Siguiente paso: aportar contenido corregido para el bloque {bloque} y comprobarlo de nuevo.')
+        elif sin_verificar:
+            numeros = ', '.join(map(str, sin_verificar))
+            pasos.append(f'Siguiente paso: vuelve a enviar los bloques {numeros} al espacio de trabajo cuando la herramienta esté disponible.')
         else:
             pasos.append('La revisión local terminó. El alcance de cada comprobación figura arriba.')
+        if sin_verificar:
+            decision['bloques_sin_verificar'] = sin_verificar
         return {'respuesta': '\n'.join(pasos), 'revision_espacio': {'id': envio, 'mision': mision, **decision}}
     except (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError):
         return {'respuesta': 'La evidencia guardada no está disponible para esta revisión.'}

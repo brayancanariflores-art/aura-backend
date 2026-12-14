@@ -4699,7 +4699,9 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
         nota = encabezado + "\n" + diagnostico
         resumen = nota + ("\n" + resumen if resumen else "")
     revision = estado_espacio.get('revision_espacio', {})
-    if (contraste or revision.get('revision_de_tabla') or revision.get('bloques_relectura')) and normalizar_recuerdo(pregunta) == normalizar_recuerdo(f'Plan revisado para {proyecto}'):
+    hay_evidencia_local = contraste or any(revision.get(clave) for clave in (
+        'revision_de_tabla', 'bloques_relectura', 'bloques_sin_verificar'))
+    if hay_evidencia_local and normalizar_recuerdo(pregunta) == normalizar_recuerdo(f'Plan revisado para {proyecto}'):
         return f"Plan de recuperación para {proyecto}\n" + resumen
     try:
         tareas = listar_tareas(proyecto, None)
