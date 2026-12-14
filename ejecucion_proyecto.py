@@ -67,28 +67,39 @@ class Ejecuciones:
                 return None
             detalle = self._detalle(db, fila)
             if revisar_bloqueo and fila['estado'] in ('bloqueada', 'espera_requisitos'):
-                detalle['comprobacion_actual'] = self._evidencia_paso(fila, detalle['pendientes'][0])
+                detalle['comprobacion_actual'] = self._comprobacion_actual(fila, detalle['pendientes'][0])
             return detalle
 
-    def discrepancia_para_plan(self, proyecto, mision=''):
+    def comprobacion_para_plan(self, proyecto, mision=''):
         """Contrasta de nuevo la expectativa vigente sin reactivar el paso."""
         with self.conectar() as db:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN')
             fila = db.execute("""SELECT * FROM ejecuciones_proyecto
-                WHERE proyecto=? COLLATE NOCASE AND estado='bloqueada'""", (proyecto,)).fetchone()
+                WHERE proyecto=? COLLATE NOCASE AND estado IN ('bloqueada','espera_requisitos')""", (proyecto,)).fetchone()
             if fila is None:
                 return None
             paso = self._alcance_vigente(db, fila)[fila['siguiente']]
             if paso.get('diagrama', {}).get('mision', '') != mision:
                 return None
-            ultimo = db.execute("""SELECT detalle FROM historial_ejecucion
-                WHERE ejecucion=? AND evento='requiere_revision' ORDER BY revision DESC LIMIT 1""",
-                (fila['id'],)).fetchone()
-            if not ultimo or json.loads(ultimo[0]).get('veredicto') != 'contradicha_por_sqlite':
-                return None
-            actual = self._evidencia_paso(fila, paso)
-            return {k: actual[k] for k in ('paso', 'tarea_id', 'estado_afirmado', 'estado_observado', 'veredicto')}
+            actual = self._comprobacion_actual(fila, paso)
+            campos = ('paso', 'tarea_id', 'estado_afirmado', 'estado_observado', 'veredicto', 'motivo', 'orientacion')
+            return {'estado_ejecucion': fila['estado'], **{k: actual[k] for k in campos if k in actual}}
+
+    def _comprobacion_actual(self, fila, paso):
+        actual = self._evidencia_paso(fila, paso)
+        if actual['veredicto'] == 'sin_registro_en_proyecto':
+            actual['orientacion'] = 'Comprueba el identificador de la tarea en el listado de este proyecto.'
+        elif actual['veredicto'] == 'registro_no_disponible':
+            actual['orientacion'] = {
+                'registro_ocupado': 'Espera a que el registro quede disponible y vuelve a comprobar el paso.',
+                'error_de_lectura': 'Vuelve a comprobar la lectura del registro antes de reanudar.',
+                'estado_registrado_no_reconocido': 'Revisa el estado registrado de la tarea antes de reanudar.',
+                'diagrama_no_vigente': 'Revisa la versión actual del diagrama antes de autorizar otra comprobación.',
+                'tarea_sin_vinculo': 'Comprueba el vínculo entre la tarea y el diagrama autorizado.',
+                'requisitos_pendientes': 'Consulta los requisitos pendientes del paso en el seguimiento del proyecto.'
+            }.get(actual.get('motivo'), 'Revisa la fuente del registro y vuelve a comprobar el paso.')
+        return actual
 
     def _detalle(self, db, fila):
         alcance = self._alcance_vigente(db, fila)

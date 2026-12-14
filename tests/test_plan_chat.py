@@ -245,6 +245,34 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(usados[:2], ['Dato de muestra'] * 2)
             self.assertIn('pendiente', usados[4])
 
+    def test_plan_local_desde_primera_lectura_sin_evidencia(self):
+        proyecto = 'Proyecto Centinela'
+        eid = str(uuid.uuid4())
+        tarea = self.aura.guardar_tarea(proyecto, 'Contrastar registro temporal')['id']
+        motor = self.aura.ejecuciones
+        motor.crear(eid, proyecto, 'continuo', [{'tarea_id': tarea, 'estado_afirmado': 'pendiente'}])
+        def consultar():
+            respuesta = self.chat.post('/chat', headers=self.headers, json={'texto': 'Plan revisado para ' + proyecto})
+            respuesta.raise_for_status()
+            return respuesta.json()['respuesta']
+        try:
+            ausente = Path(self.enterContext(TemporaryDirectory())) / 'registro.sqlite3'
+            with patch.object(self.aura, 'TASK_DB', str(ausente)):
+                motor.continuar(eid)
+                original = motor.obtener(eid)
+                self.servicio.entradas.clear()
+                self.assertIn('Vuelve a comprobar la lectura', consultar())
+                ampliado = self.chat.post('/chat', headers=self.headers,
+                    json={'texto': 'Plan revisado para ' + proyecto + ' con un informe'}).json()['respuesta']
+                self.assertIn('No pude leer las tareas', ampliado)
+                self.assertFalse(ausente.exists())
+                self.assertEqual(motor.obtener(eid), original)
+            self.assertIn('El registro actual ya coincide', consultar())
+            self.assertFalse(self.servicio.entradas)
+            self.assertEqual(motor.obtener(eid), original)
+        finally:
+            motor.control(eid, 'cancelar', motor.obtener(eid)['revision'])
+
     def test_plan_revisa_la_discrepancia_vigente_del_paso(self):
         proyecto = 'Proyecto Centinela'
         tid = self.aura.guardar_tarea(proyecto, 'Registrar muestra de contraste')['id']
@@ -491,6 +519,13 @@ class ChatPrivado(unittest.TestCase):
                 try:
                     espera = motor.obtener(eid)
                     self.assertEqual(espera['estado'], 'espera_requisitos')
+                    if accion == 'continuar':
+                        self.servicio.entradas.clear()
+                        plan = self.chat.post('/chat', headers=self.headers,
+                                              json={'texto': 'Plan revisado para ' + proyecto}).json()['respuesta']
+                        self.assertIn('cuando se complete una tarea del proyecto', plan)
+                        self.assertFalse(self.servicio.entradas)
+                        self.assertEqual(motor.obtener(eid), espera)
                     if accion in ('pausar', 'cancelar', 'pasar_a_supervisado'):
                         motor.control(eid, accion, espera['revision'])
                     if accion == 'reiniciar':
