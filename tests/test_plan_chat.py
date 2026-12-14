@@ -436,6 +436,60 @@ class ChatPrivado(unittest.TestCase):
         self.assertIn('Cantidad de filas: cumple', enviar('Estado del espacio de trabajo').json()['respuesta'])
         modelo.assert_not_called()
 
+    def test_continuo_retoma_los_requisitos_del_proyecto(self):
+        proyecto = 'Proyecto Centinela'
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        motor = self.aura.Ejecuciones(self.aura.agente_db, self.aura.verificar_estados_sqlite)
+        for accion in ('continuar', 'api', 'pausar', 'cancelar', 'pasar_a_supervisado', 'reiniciar'):
+            with self.subTest(accion=accion):
+                nombre = 'Preparar muestra ' + accion
+                previo = self.aura.guardar_tarea(proyecto, nombre)['id']
+                tarea = self.aura.guardar_tarea(proyecto, 'Verificar muestra ' + accion)['id']
+                texto = f'Espacio de trabajo\n```dependencias\n{previo} -> {tarea}\n```'
+                if accion == 'continuar':
+                    segundo = self.aura.guardar_tarea(proyecto, 'Registrar segunda muestra')['id']
+                    texto = texto.removesuffix('```') + f'{segundo} -> {tarea}\n```'
+                revision = self.chat.post('/chat', headers=self.headers, json={
+                    'texto': texto, 'espacio_proyecto': proyecto}).json()['revision_espacio']['id']
+                eid = str(uuid.uuid4())
+                self.chat.post('/autonomia/ejecuciones', headers=self.headers, json={
+                    'id_envio': eid, 'proyecto': proyecto, 'modo': 'continuo', 'confirmar': True,
+                    'afirmaciones': [{'tarea_id': tarea, 'estado_afirmado': 'pendiente'}],
+                    'diagrama': {'revision': revision, 'bloque': 1}}).raise_for_status()
+                try:
+                    espera = motor.obtener(eid)
+                    self.assertEqual(espera['estado'], 'espera_requisitos')
+                    if accion in ('pausar', 'cancelar', 'pasar_a_supervisado'):
+                        motor.control(eid, accion, espera['revision'])
+                    if accion == 'reiniciar':
+                        # La tarea se confirmó justo antes de detener el proceso.
+                        with self.aura.conectar_tareas() as db:
+                            db.execute("UPDATE tareas SET estado='completada' WHERE id=?", (previo,))
+                        motor.recuperar()
+                    elif accion == 'continuar':
+                        self.chat.post('/tareas/' + segundo + '/completar', headers=self.headers).raise_for_status()
+                        parcial = motor.obtener(eid)
+                        self.assertEqual((parcial['estado'], parcial['siguiente']), ('espera_requisitos', 0))
+                        self.assertEqual([r['tarea_id'] for r in parcial['evidencias'][-1]['requisitos_faltantes']], [previo])
+                        orden = f'Marca como completada la tarea {nombre} en {proyecto}'
+                        respuesta = self.chat.post('/chat', headers=self.headers, json={'texto': orden})
+                        respuesta.raise_for_status()
+                    else:
+                        self.chat.post('/tareas/' + previo + '/completar', headers=self.headers).raise_for_status()
+                    final = motor.obtener(eid)
+                    metas = {'pausar': 'pausada', 'cancelar': 'cancelada',
+                             'pasar_a_supervisado': 'espera_decision'}
+                    self.assertEqual(final['estado'], metas.get(accion, 'finalizada'))
+                    self.assertEqual(final['siguiente'], int(final['estado'] == 'finalizada'))
+                    if final['siguiente']:
+                        self.assertEqual(final['evidencias'][-1]['veredicto'], 'verificada')
+                    self.chat.post('/tareas/' + previo + '/completar', headers=self.headers).raise_for_status()
+                    self.assertEqual(motor.obtener(eid), final)
+                finally:
+                    actual = motor.obtener(eid)
+                    if actual['estado'] not in ('cancelada', 'finalizada'):
+                        motor.control(eid, 'cancelar', actual['revision'])
+
     def test_paso_supervisado_revalida_diagrama_y_registro(self):
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
         proyecto = 'Proyecto Centinela'
