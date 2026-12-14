@@ -290,7 +290,7 @@ def recuperar_espacios(ruta):
             logging.getLogger(__name__).warning('No se pudo recuperar una revisión local pendiente.')
 
 
-def contrastar_dependencias(diagrama, tareas, *, mostrar_nombres=False):
+def vincular_pasos(diagrama, tareas):
     por_id = {t['id']: t for t in tareas}
     por_nombre = {}
     for tarea in tareas:
@@ -306,24 +306,33 @@ def contrastar_dependencias(diagrama, tareas, *, mostrar_nombres=False):
                 vinculadas[nombre] = candidatas[0]
     # Un mismo registro no puede representar dos pasos diferentes.
     ids = [t['id'] for t in vinculadas.values()]
-    vinculadas = {n: t for n, t in vinculadas.items() if ids.count(t['id']) == 1}
+    return {n: t for n, t in vinculadas.items() if ids.count(t['id']) == 1}
+
+
+def evaluar_requisitos(diagrama, vinculadas):
     cumplidos = set()
-    disponibles, esperan, inconsistentes = [], [], []
     for etapa in diagrama['etapas']:
         for nombre in etapa:
             tarea = vinculadas.get(nombre)
-            if not tarea:
+            if tarea is None:
                 continue
-            requisitos_cumplidos = all(p in cumplidos for p in diagrama['dependencias'][nombre])
-            if requisitos_cumplidos and tarea['estado'] == 'completada':
+            listos = all(p in cumplidos for p in diagrama['dependencias'][nombre])
+            if listos and tarea['estado'] == 'completada':
                 cumplidos.add(nombre)
-            elif tarea['estado'] == 'completada':
-                inconsistentes.append(tarea['id'])
-            elif tarea['estado'] == 'pendiente':
-                referencia = tarea['id']
-                if mostrar_nombres:
-                    referencia += ' (' + tarea['descripcion'] + ')'
-                (disponibles if requisitos_cumplidos else esperan).append(referencia)
+            yield tarea, listos
+
+
+def contrastar_dependencias(diagrama, tareas, *, mostrar_nombres=False):
+    vinculadas = vincular_pasos(diagrama, tareas)
+    disponibles, esperan, inconsistentes = [], [], []
+    for tarea, listos in evaluar_requisitos(diagrama, vinculadas):
+        if tarea['estado'] == 'completada' and not listos:
+            inconsistentes.append(tarea['id'])
+        elif tarea['estado'] == 'pendiente':
+            referencia = tarea['id']
+            if mostrar_nombres:
+                referencia += ' (' + tarea['descripcion'] + ')'
+            (disponibles if listos else esperan).append(referencia)
     lineas = ['Disponibles según el registro: ' + (', '.join(disponibles) or 'ninguna') + '.']
     if esperan:
         lineas.append('Esperan requisitos: ' + ', '.join(esperan) + '.')

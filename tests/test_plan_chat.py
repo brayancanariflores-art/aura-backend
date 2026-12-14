@@ -436,6 +436,50 @@ class ChatPrivado(unittest.TestCase):
         self.assertIn('Cantidad de filas: cumple', enviar('Estado del espacio de trabajo').json()['respuesta'])
         modelo.assert_not_called()
 
+    def test_paso_supervisado_revalida_diagrama_y_registro(self):
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        proyecto = 'Proyecto Centinela'
+        previo = self.aura.guardar_tarea(proyecto, 'Preparar ensayo aislado')['id']
+        tarea = self.aura.guardar_tarea(proyecto, 'Revisar ensayo aislado')['id']
+        def chat(texto):
+            return self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'espacio_proyecto': proyecto}).json()
+        texto = f'Espacio de trabajo\n```dependencias\n{previo} -> {tarea}\n```'
+        revision = chat(texto)['revision_espacio']['id']
+        eid = str(uuid.uuid4())
+        ruta = '/autonomia/ejecuciones'
+        def control(accion, rev):
+            return self.chat.post(f'{ruta}/{eid}/control', headers=self.headers,
+                json={'accion': accion, 'revision': rev, 'confirmar': True}).json()
+        motor = self.aura.Ejecuciones(self.aura.agente_db, self.aura.verificar_estados_sqlite)
+        self.enterContext(patch.object(self.aura, 'ejecuciones', motor))
+        dato = {'id_envio': eid, 'proyecto': proyecto, 'modo': 'supervisado', 'confirmar': True,
+                'afirmaciones': [{'tarea_id': tarea, 'estado_afirmado': 'pendiente'}],
+                'diagrama': {'revision': revision, 'bloque': 1}}
+        self.chat.post(ruta, headers=self.headers, json=dato).raise_for_status()
+        try:
+            bloqueada = control('aprobar', 0)
+            self.assertEqual(bloqueada['estado'], 'bloqueada')
+            self.assertEqual(bloqueada['evidencias'][-1]['motivo'], 'requisitos_pendientes')
+            self.chat.post('/tareas/' + previo + '/completar', headers=self.headers).raise_for_status()
+            espera = control('reanudar', bloqueada['revision'])
+            fin = control('aprobar', espera['revision'])
+            self.assertEqual(fin['estado'], 'finalizada')
+            self.assertEqual(fin['evidencias'][-1]['estado_observado'], 'pendiente')
+            eid = str(uuid.uuid4())
+            dato['id_envio'] = eid
+            self.chat.post(ruta, headers=self.headers, json=dato).raise_for_status()
+            chat(texto + '\n```latex\nx\n```')
+            # Al reiniciar, el modo continuo aplica la misma referencia autorizada.
+            motor.control(eid, 'pasar_a_continuo', 0)
+            self.aura.Ejecuciones(self.aura.agente_db, self.aura.verificar_estados_sqlite).recuperar()
+            tras_reinicio = motor.obtener(eid)
+            self.assertEqual(tras_reinicio['estado'], 'bloqueada')
+            self.assertEqual(tras_reinicio['evidencias'][-1]['motivo'], 'diagrama_no_vigente')
+        finally:
+            actual = motor.obtener(eid)
+            if actual['estado'] not in ('finalizada', 'cancelada'):
+                control('cancelar', actual['revision'])
+
     def test_dependencias_contrastadas_con_tareas_del_proyecto(self):
         carpeta = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
