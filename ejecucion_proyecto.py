@@ -84,7 +84,7 @@ class Ejecuciones:
                 return None
             actual = self._comprobacion_actual(fila, paso)
             campos = ('paso', 'tarea_id', 'estado_afirmado', 'estado_observado', 'veredicto', 'motivo', 'orientacion')
-            return {'estado_ejecucion': fila['estado'], **{k: actual[k] for k in campos if k in actual}}
+            return {'estado_ejecucion': fila['estado'], 'pasos_anticipados': sorted(self._anticipados(db, fila)), **{k: actual[k] for k in campos if k in actual}}
 
     def _comprobacion_actual(self, fila, paso):
         actual = self._evidencia_paso(fila, paso)
@@ -106,9 +106,10 @@ class Ejecuciones:
         eventos = db.execute('SELECT revision,evento,detalle,creado FROM historial_ejecucion WHERE ejecucion=? ORDER BY revision',
                              (fila['id'],)).fetchall()
         historial = [{**dict(e), 'detalle': json.loads(e['detalle'])} for e in eventos]
+        anticipados = {e['detalle']['paso'] for e in historial if e['evento'] == 'verificado_durante_espera'}
         return {**dict(fila), 'alcance': alcance, 'historial': historial,
                 'evidencias': [e['detalle'] for e in historial if 'veredicto' in e['detalle']],
-                'pendientes': alcance[fila['siguiente']:],
+                'pendientes': [p for n, p in enumerate(alcance, 1) if n > fila['siguiente'] and n not in anticipados],
                 'propuesta': ('Revisa las evidencias. ¿Autorizas otro proyecto o alcance?'
                               if fila['estado'] == 'finalizada' else None),
                 'requiere_autorizacion_otro_proyecto': True}
@@ -173,15 +174,40 @@ class Ejecuciones:
         esperado = 'verificada' if observado == afirmacion['estado_afirmado'] else 'contradicha_por_sqlite'
         return dato if veredicto == esperado else invalida
 
-    def _evidencia_paso(self, fila, afirmacion):
+    def _evidencia_paso(self, fila, afirmacion, numero=None):
         dato = self._leer_evidencia(fila['proyecto'], afirmacion)
-        evidencia = {**afirmacion, 'paso': fila['siguiente'] + 1, 'veredicto': dato['veredicto'],
+        evidencia = {**afirmacion, 'paso': numero or fila['siguiente'] + 1, 'veredicto': dato['veredicto'],
                      'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
         if dato.get('motivo'):
             evidencia['motivo'] = dato['motivo']
         if dato.get('motivo') == 'requisitos_pendientes' and dato.get('requisitos_faltantes'):
             evidencia['requisitos_faltantes'] = dato['requisitos_faltantes']
         return evidencia
+
+    def _anticipados(self, db, fila):
+        filas = db.execute("""SELECT detalle FROM historial_ejecucion
+            WHERE ejecucion=? AND evento='verificado_durante_espera'""", (fila['id'],))
+        return {json.loads(detalle)['paso'] for detalle, in filas}
+
+    def _revisar_independientes(self, db, fila, alcance):
+        indice = fila['siguiente']
+        diagrama = alcance[indice].get('diagrama')
+        if not diagrama:
+            return
+        anticipados = self._anticipados(db, fila)
+        pendientes = {alcance[indice]['tarea_id']}
+        for numero, paso in enumerate(alcance[indice + 1:], indice + 2):
+            if numero in anticipados or paso['tarea_id'] in pendientes or paso.get('diagrama') != diagrama:
+                continue
+            evidencia = self._evidencia_paso(fila, paso, numero)
+            if evidencia['veredicto'] == 'verificada':
+                evidencia['durante_espera_del_paso'] = indice + 1
+                self._registrar(db, fila, 'espera_requisitos', indice, 'verificado_durante_espera', evidencia)
+                fila = self._fila(db, fila['id'])
+            else:
+                pendientes.add(paso['tarea_id'])
+                if evidencia.get('motivo') in ('registro_ocupado', 'error_de_lectura', 'diagrama_no_vigente'):
+                    break
 
     def _comprobar(self, db, fila):
         alcance = self._alcance_vigente(db, fila)
@@ -200,17 +226,20 @@ class Ejecuciones:
                 and evidencia.get('motivo') == 'requisitos_pendientes' and faltantes
                 and all(isinstance(r, dict) and r.get('estado') == 'pendiente' and r.get('tarea_id')
                         for r in faltantes)):
-            if fila['estado'] == 'espera_requisitos':
-                anterior, = db.execute('SELECT detalle FROM historial_ejecucion WHERE ejecucion=? AND revision=?',
-                                       (fila['id'], fila['revision'])).fetchone()
-                if json.loads(anterior) == evidencia:
-                    return
-            self._registrar(db, fila, 'espera_requisitos', indice, 'esperando_requisitos', evidencia)
+            anterior = db.execute("""SELECT detalle FROM historial_ejecucion WHERE ejecucion=?
+                AND evento='esperando_requisitos' ORDER BY revision DESC LIMIT 1""", (fila['id'],)).fetchone()
+            if fila['estado'] != 'espera_requisitos' or not anterior or json.loads(anterior[0]) != evidencia:
+                self._registrar(db, fila, 'espera_requisitos', indice, 'esperando_requisitos', evidencia)
+                fila = self._fila(db, fila['id'])
+            self._revisar_independientes(db, fila, alcance)
             return
         if evidencia['veredicto'] != 'verificada':
             self._registrar(db, fila, 'bloqueada', indice, 'requiere_revision', evidencia)
             return
         siguiente = indice + 1
+        anticipados = self._anticipados(db, fila)
+        while siguiente + 1 in anticipados:
+            siguiente += 1
         estado = 'activa' if fila['modo'] == 'continuo' else 'espera_decision'
         self._registrar(db, fila, 'finalizada' if siguiente == len(alcance) else estado,
                         siguiente, 'estado_comprobado', evidencia)
