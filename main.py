@@ -4675,6 +4675,21 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
         estado_espacio = estado_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision,
                                             leer_tareas=lambda *_: tareas)
     resumen = estado_espacio.get('respuesta')
+    contraste = ejecuciones.discrepancia_para_plan(proyecto, mision)
+    if contraste:
+        encabezado = f"Paso {contraste['paso']} · {contraste['tarea_id']}"
+        if contraste['veredicto'] == 'contradicha_por_sqlite':
+            diagnostico = (f"Esperado: {contraste['estado_afirmado']}. Observado: {contraste['estado_observado']}. "
+                           "Comprueba cuál es la expectativa correcta. Si cambió, corrígela en el seguimiento "
+                           "del proyecto antes de reanudar. Si sigue vigente, espera a que el registro coincida.")
+        elif contraste['veredicto'] == 'verificada':
+            diagnostico = "El registro actual ya coincide con la expectativa. Puedes reanudar desde el seguimiento."
+        else:
+            diagnostico = "Falta evidencia actual para resolver la discrepancia. Revisa el registro antes de reanudar."
+        nota = encabezado + "\n" + diagnostico
+        resumen = nota + ("\n" + resumen if resumen else "")
+        if normalizar_recuerdo(pregunta) == normalizar_recuerdo(f'Plan revisado para {proyecto}'):
+            return f"Plan de recuperación para {proyecto}\n" + resumen
     if not tareas and resumen:
         return resumen + '\nPara preparar un plan con referencias a tareas, indica una tarea registrada.'
     if not tareas:
@@ -4690,7 +4705,10 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
         _, contexto = _seleccionar_experiencias(autonomia_lecciones(proyecto))
         if resumen:
             experiencias = json.loads(contexto)
-            experiencias['revision_del_espacio'] = resumen
+            if estado_espacio.get('respuesta'):
+                experiencias['revision_del_espacio'] = estado_espacio['respuesta']
+            if contraste:
+                experiencias['comprobacion_del_paso'] = contraste
             contexto = json.dumps(experiencias, ensure_ascii=False)
         ciclo = _revisar_ciclo_cognitivo(PeticionCicloCognitivo(
             proyecto=proyecto, objetivo=pregunta, max_pasos=4, iteraciones=1),

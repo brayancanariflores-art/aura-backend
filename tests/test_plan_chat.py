@@ -245,6 +245,38 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(usados[:2], ['Dato de muestra'] * 2)
             self.assertIn('pendiente', usados[4])
 
+    def test_plan_revisa_la_discrepancia_vigente_del_paso(self):
+        proyecto = 'Proyecto Centinela'
+        tid = self.aura.guardar_tarea(proyecto, 'Registrar muestra de contraste')['id']
+        eid = str(uuid.uuid4())
+        motor = self.aura.ejecuciones
+        motor.crear(eid, proyecto, 'continuo', [{'tarea_id': tid, 'estado_afirmado': 'completada'}])
+        motor.continuar(eid)
+        bloqueada = motor.obtener(eid)
+        def plan(nombre):
+            self.servicio.entradas.clear()
+            respuesta = self.chat.post('/chat', headers=self.headers, json={'texto': 'Plan revisado para ' + nombre})
+            respuesta.raise_for_status()
+            return respuesta.json()['respuesta']
+        try:
+            texto = plan(proyecto)
+            self.assertIn('Esperado: completada. Observado: pendiente.', texto)
+            self.assertFalse(self.servicio.entradas)
+            self.assertIn(tid, plan(proyecto + ' con un informe'))
+            self.assertEqual(len(self.servicio.entradas), 3)
+            for entrada in self.servicio.entradas:
+                evento = json.loads(entrada['experiencias_reportadas'])['comprobacion_del_paso']
+                self.assertEqual((evento['tarea_id'], evento['veredicto']), (tid, 'contradicha_por_sqlite'))
+            self.assertEqual(motor.obtener(eid), bloqueada)
+            self.assertNotIn(tid, plan('Estrella Azul'))
+            self.assertTrue(all('comprobacion_del_paso' not in json.loads(e['experiencias_reportadas'])
+                                for e in self.servicio.entradas))
+            self.chat.post('/tareas/' + tid + '/completar', headers=self.headers).raise_for_status()
+            self.assertIn('El registro actual ya coincide', plan(proyecto))
+            self.assertEqual(motor.obtener(eid), bloqueada)
+        finally:
+            motor.control(eid, 'cancelar', bloqueada['revision'])
+
     def test_plan_y_estado_leen_solo_evidencia_del_espacio(self):
         import espacio_chat
         carpeta = self.enterContext(TemporaryDirectory())
