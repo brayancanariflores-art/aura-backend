@@ -377,6 +377,53 @@ def vincular_pasos(diagrama, tareas):
     return resolver_vinculos(diagrama, tareas)[0]
 
 
+def borrador_para_vinculo(diagrama, anterior, tareas, motivos):
+    """Propone una corrección por revisión, sin modificar el espacio ni ejecutar pasos."""
+    nombres = {t['id']: t['descripcion'].strip().casefold() for t in tareas}
+    grafo = diagrama['dependencias']
+    relaciones = [(previo, paso) for paso, previos in grafo.items() for previo in previos]
+    anteriores = vincular_pasos(anterior, tareas)
+    actuales = {t['id']: nodo for nodo, t in vincular_pasos(diagrama, tareas).items()}
+    for tid, motivo in motivos.items():
+        if tid not in nombres:
+            continue
+        renombrar = {}
+        aristas = relaciones.copy()
+        if motivo == 'ausente':
+            origen = next((n for n, t in anteriores.items() if t['id'] == tid), None)
+            if origen is None:
+                continue
+            # Recuperar los dos extremos de cada relación anterior de la tarea.
+            enlaces = [(a, b) for b, requisitos in anterior['dependencias'].items()
+                       for a in requisitos if origen in (a, b)]
+            vecinos = {n for enlace in enlaces for n in enlace if n != origen}
+            equivalencias = {origen: tid}
+            for n in vecinos:
+                if n in anteriores and anteriores[n]['id'] in actuales:
+                    equivalencias[n] = actuales[anteriores[n]['id']]
+            if not vecinos.issubset(equivalencias):
+                continue
+            aristas.extend((equivalencias[a], equivalencias[b]) for a, b in enlaces)
+        else:
+            # Sustituir nodos completos, nunca fragmentos de otros nombres o IDs.
+            renombrar = {n: tid for n in grafo if n not in nombres and n.strip().casefold() == nombres[tid]}
+            if not renombrar:
+                continue
+        nodos = dict.fromkeys([*(renombrar.get(n, n) for n in grafo), tid])
+        pares = dict.fromkeys((renombrar.get(a, a), renombrar.get(b, b)) for a, b in aristas)
+        unidos = {n for par in pares for n in par}
+        lineas = [a + ' -> ' + b for a, b in pares] + [n for n in nodos if n not in unidos]
+        fuente = '\n'.join(lineas)
+        try:
+            revisado = revisar_dependencias(fuente)
+        except ValueError:
+            continue
+        vinculadas = vincular_pasos(revisado, tareas)
+        if vinculadas.get(tid, {}).get('id') == tid:
+            return {'tarea_id': tid, 'fuente': fuente}
+    return None
+
+
 def evaluar_requisitos(diagrama, vinculadas):
     # Propaga los primeros requisitos que requieren atención. Un ancestro
     # común sigue siendo un solo bloqueo aunque llegue por dos ramas.
