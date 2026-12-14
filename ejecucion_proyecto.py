@@ -57,13 +57,18 @@ class Ejecuciones:
             db.execute('BEGIN')
             return self._detalle(db, self._fila(db, eid))
 
-    def ultima_del_proyecto(self, proyecto):
+    def ultima_del_proyecto(self, proyecto, *, revisar_bloqueo=False):
         with self.conectar() as db:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN')
             fila = db.execute('SELECT * FROM ejecuciones_proyecto WHERE proyecto=? COLLATE NOCASE '
                               'ORDER BY rowid DESC LIMIT 1', (proyecto,)).fetchone()
-            return self._detalle(db, fila) if fila is not None else None
+            if fila is None:
+                return None
+            detalle = self._detalle(db, fila)
+            if revisar_bloqueo and fila['estado'] == 'bloqueada':
+                detalle['comprobacion_actual'] = self._evidencia_paso(fila, detalle['pendientes'][0])
+            return detalle
 
     def _detalle(self, db, fila):
         alcance = self._alcance_vigente(db, fila)
@@ -137,25 +142,29 @@ class Ejecuciones:
         esperado = 'verificada' if observado == afirmacion['estado_afirmado'] else 'contradicha_por_sqlite'
         return dato if veredicto == esperado else invalida
 
-    def _comprobar(self, db, fila):
-        alcance = self._alcance_vigente(db, fila)
-        indice = fila['siguiente']
-        afirmacion = alcance[indice]
+    def _evidencia_paso(self, fila, afirmacion):
         dato = self._leer_evidencia(fila['proyecto'], afirmacion)
-        evidencia = {**afirmacion, 'paso': indice + 1, 'veredicto': dato['veredicto'],
+        evidencia = {**afirmacion, 'paso': fila['siguiente'] + 1, 'veredicto': dato['veredicto'],
                      'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
         if dato.get('motivo'):
             evidencia['motivo'] = dato['motivo']
         if dato.get('motivo') == 'requisitos_pendientes' and dato.get('requisitos_faltantes'):
             evidencia['requisitos_faltantes'] = dato['requisitos_faltantes']
-        if dato.get('motivo') == 'registro_ocupado' and fila['modo'] == 'continuo':
+        return evidencia
+
+    def _comprobar(self, db, fila):
+        alcance = self._alcance_vigente(db, fila)
+        indice = fila['siguiente']
+        afirmacion = alcance[indice]
+        evidencia = self._evidencia_paso(fila, afirmacion)
+        if evidencia.get('motivo') == 'registro_ocupado' and fila['modo'] == 'continuo':
             ultimo, = db.execute('SELECT evento FROM historial_ejecucion WHERE ejecucion=? AND revision=?',
                                  (fila['id'], fila['revision'])).fetchone()
             if ultimo != 'reintento_pendiente':
                 self._registrar(db, fila, 'activa', indice, 'reintento_pendiente', evidencia)
                 return
             evidencia['motivo'] = 'registro_ocupado_tras_reintento'
-        if dato['veredicto'] != 'verificada':
+        if evidencia['veredicto'] != 'verificada':
             self._registrar(db, fila, 'bloqueada', indice, 'requiere_revision', evidencia)
             return
         siguiente = indice + 1

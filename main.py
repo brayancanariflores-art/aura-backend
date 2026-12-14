@@ -3950,15 +3950,24 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta):
         yield linea({"error": "Se interrumpió la respuesta de AURA."})
 
 
-def consultar_bloqueo_proyecto(proyecto):
-    ejecucion = ejecuciones.ultima_del_proyecto(proyecto)
+def consultar_bloqueo_proyecto(proyecto, *, actual=False):
+    ejecucion = ejecuciones.ultima_del_proyecto(proyecto, revisar_bloqueo=actual)
     if not ejecucion:
         return f'Todavía no hay una ejecución registrada para {proyecto}.'
     if ejecucion['estado'] != 'bloqueada':
         return f'La última ejecución de {proyecto} figura como {ejecucion["estado"].replace("_", " ")}.'
     paso = ejecucion['siguiente'] + 1
-    evidencia = next((e for e in reversed(ejecucion['evidencias']) if e['paso'] == paso), {})
-    respuesta = [f'La última comprobación del paso {paso} de {proyecto} quedó bloqueada.']
+    if actual:
+        evidencia = ejecucion['comprobacion_actual']
+        if evidencia['veredicto'] == 'verificada':
+            return (f'El registro actual permite comprobar el paso {paso} de {proyecto}. '
+                    'Puedes reanudar la ejecución desde el seguimiento del proyecto.')
+        respuesta = [f'El registro actual aún no permite verificar el paso {paso} de {proyecto}.']
+        if evidencia['veredicto'] == 'contradicha_por_sqlite':
+            respuesta.append(f'Estado esperado: {evidencia["estado_afirmado"]}. Estado observado: {evidencia["estado_observado"]}.')
+    else:
+        evidencia = next((e for e in reversed(ejecucion['evidencias']) if e['paso'] == paso), {})
+        respuesta = [f'La última comprobación del paso {paso} de {proyecto} quedó bloqueada.']
     for requisito in evidencia.get('requisitos_faltantes', []):
         if requisito['estado'] == 'sin_vinculo':
             respuesta.append(f'Etapa {requisito["etapa"]}, posición {requisito["posicion"]}: falta vincular una tarea única.')
@@ -3985,6 +3994,15 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             raise HTTPException(422, "Los proyectos indicados son distintos")
         nombre = orden[2]
         pregunta = orden[1] + salto + cuerpo
+    consulta_actual = re.fullmatch(r'¿?sigue bloquead[oa](?: (?:el |la )?([^?\n]{2,100}))?\??', pregunta, re.I)
+    if consulta_actual and not (peticion.espacio_mision or peticion.espacio_envio or peticion.espacio_recuperacion):
+        indicado = consulta_actual[1]
+        if indicado and nombre and normalizar_recuerdo(indicado) != normalizar_recuerdo(nombre):
+            raise HTTPException(422, 'Los proyectos indicados son distintos')
+        proyecto = proyecto_validado(indicado or nombre) if indicado or nombre else None
+        if not proyecto:
+            return {'respuesta': 'Indica el nombre del proyecto para comprobar si sigue bloqueado.'}
+        return {'respuesta': consultar_bloqueo_proyecto(proyecto, actual=True)}
     if not (nombre or peticion.espacio_mision or peticion.espacio_envio or peticion.espacio_recuperacion):
         bloqueo = re.fullmatch(r'¿?qu[ée] bloquea (?:a |al |el )?([^?\n]{2,100})\??', pregunta, re.I)
         if bloqueo:
@@ -5142,11 +5160,11 @@ def autorizar_comprobaciones(p: AutorizacionComprobaciones, trabajos: Background
 
 
 @app.get('/autonomia/ejecuciones')
-def consultar_ejecucion_proyecto(proyecto: str, _auth=Depends(autorizar)):
+def consultar_ejecucion_proyecto(proyecto: str, _auth=Depends(autorizar), revisar_bloqueo: bool = False):
     nombre = proyecto_validado(proyecto)
     if not nombre:
         raise HTTPException(422, 'Se requiere un proyecto registrado')
-    return {'ejecucion': ejecuciones.ultima_del_proyecto(nombre)}
+    return {'ejecucion': ejecuciones.ultima_del_proyecto(nombre, revisar_bloqueo=revisar_bloqueo)}
 
 
 @app.get('/autonomia/ejecuciones/{eid}')
