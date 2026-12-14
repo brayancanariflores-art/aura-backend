@@ -1866,7 +1866,8 @@ def listar_tareas(proyecto=None, estado="pendiente"):
         consulta += " AND estado=?"
         parametros.append(estado)
     consulta += " ORDER BY creado DESC, rowid DESC"
-    with conectar_tareas() as conn:
+    ruta = Path(TASK_DB).resolve().as_uri() + '?mode=ro'
+    with sqlite3.connect(ruta, uri=True, timeout=10) as conn:
         filas = conn.execute(consulta, parametros).fetchall()
     claves = ("id", "proyecto", "descripcion", "estado", "creado", "completado")
     return [dict(zip(claves, fila)) for fila in filas]
@@ -4670,12 +4671,11 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
     proyecto = proyecto_explicito(pregunta)
     if not proyecto:
         return "Indica un solo proyecto registrado para preparar el plan revisado."
-    tareas = listar_tareas(proyecto, None)
+    contraste = ejecuciones.comprobacion_para_plan(proyecto, mision)
     if estado_espacio is None:
         estado_espacio = estado_del_espacio(Path(DATA_DIR) / 'espacios.sqlite3', proyecto, mision,
-                                            leer_tareas=lambda *_: tareas)
+                                            leer_tareas=listar_tareas)
     resumen = estado_espacio.get('respuesta')
-    contraste = ejecuciones.discrepancia_para_plan(proyecto, mision)
     if contraste:
         encabezado = f"Paso {contraste['paso']} · {contraste['tarea_id']}"
         if contraste['veredicto'] == 'contradicha_por_sqlite':
@@ -4685,11 +4685,20 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
         elif contraste['veredicto'] == 'verificada':
             diagnostico = "El registro actual ya coincide con la expectativa. Puedes reanudar desde el seguimiento."
         else:
-            diagnostico = "Falta evidencia actual para resolver la discrepancia. Revisa el registro antes de reanudar."
+            diagnostico = contraste['orientacion']
+        if contraste['estado_ejecucion'] == 'espera_requisitos':
+            if contraste['veredicto'] == 'verificada':
+                diagnostico = "El registro actual ya coincide. La comprobación automática está pendiente."
+            elif contraste.get('motivo') == 'requisitos_pendientes':
+                diagnostico += " AURA volverá a comprobarlos cuando se complete una tarea del proyecto."
         nota = encabezado + "\n" + diagnostico
         resumen = nota + ("\n" + resumen if resumen else "")
         if normalizar_recuerdo(pregunta) == normalizar_recuerdo(f'Plan revisado para {proyecto}'):
             return f"Plan de recuperación para {proyecto}\n" + resumen
+    try:
+        tareas = listar_tareas(proyecto, None)
+    except sqlite3.Error:
+        return ((resumen + '\n') if resumen else '') + 'No pude leer las tareas del proyecto para ampliar el plan.'
     if not tareas and resumen:
         return resumen + '\nPara preparar un plan con referencias a tareas, indica una tarea registrada.'
     if not tareas:
