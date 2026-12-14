@@ -165,12 +165,31 @@ def leer_criterios(texto):
     return reglas
 
 
+def diferencias_columnas(cabeceras, obligatorias):
+    return ([n for n in obligatorias if n not in cabeceras],
+            [n for n in obligatorias if cabeceras.count(n) > 1])
+
+
+def siguiente_comprobacion_tabla(resultado, reglas):
+    indicaciones = []
+    if resultado['comprobaciones'].get('columnas') is False:
+        ausentes, repetidas = diferencias_columnas(resultado['cabeceras'], reglas['columnas'])
+        indicaciones.append(f"Revisa las cabeceras obligatorias. Ausentes: {len(ausentes)}. Repetidas: {len(repetidas)}.")
+    if resultado['comprobaciones'].get('filas') is False:
+        observadas = len(resultado['filas'])
+        esperadas = reglas['filas']
+        diferencia = esperadas - observadas
+        accion = 'faltantes' if diferencia > 0 else 'adicionales'
+        indicaciones.append(f"Filas observadas: {observadas} de {esperadas}. "
+                            f"Contrasta con la fuente las filas {accion} ({abs(diferencia)}).")
+    return ' '.join(indicaciones)
+
+
 def contrastar_tabla(resultado, reglas):
     comprobaciones = {}
     if 'columnas' in reglas:
         cabeceras = resultado['cabeceras']
-        ausentes = [n for n in reglas['columnas'] if n not in cabeceras]
-        repetidas = [n for n in reglas['columnas'] if cabeceras.count(n) > 1]
+        ausentes, repetidas = diferencias_columnas(cabeceras, reglas['columnas'])
         comprobaciones['columnas'] = not (ausentes or repetidas)
         if ausentes:
             resultado['detalle'] += ' Columnas ausentes: ' + ', '.join(ausentes) + '.'
@@ -387,7 +406,7 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
     try:
         with closing(sqlite3.connect(ruta.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
             db.execute("BEGIN")
-            fila = db.execute("""SELECT json_array_length(plan), resultados, envio FROM revisiones
+            fila = db.execute("""SELECT plan, resultados, envio FROM revisiones
                 WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
                 (proyecto, mision)).fetchone()
             autorizada = fila and hay_recuperaciones(db) and db.execute(
@@ -395,7 +414,9 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
                 (proyecto, mision, fila[2])).fetchone()
         if fila is None:
             return {}
-        total, datos, envio = fila
+        plan, datos, envio = fila
+        plan = json.loads(plan)
+        total = len(plan)
         resultados = json.loads(datos)
         if not isinstance(resultados, list) or not 1 <= total <= 4 or len(resultados) > total:
             raise ValueError('Registro incompleto')
@@ -407,6 +428,7 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
         }
         pasos = []
         corregir = []
+        criterios_pendientes = {}
         tareas = None
         for indice in range(total):
             if indice >= len(resultados):
@@ -423,6 +445,8 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
                     detalle = ' '.join(f"{nombre}: {'cumple' if cumple else 'requiere corrección'}."
                                        for clave, nombre in etiquetas.items()
                                        if isinstance(cumple := r['comprobaciones'].get(clave), bool))
+                    if r['estado'] == 'criterios_incumplidos' and len(plan[indice]) == 3:
+                        criterios_pendientes[indice + 1] = siguiente_comprobacion_tabla(r, plan[indice][2])
                 if r['tipo'] == 'dependencias' and r['estado'] == 'orden_comprobado':
                     etapas = r['etapas']
                     detalle = (f'Orden comprobado: {len(etapas)} etapas, {len(etapas[0])} pasos iniciales '
@@ -445,6 +469,9 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
         elif corregir:
             bloque = corregir[0]
             decision = {'accion': 'corregir', 'bloque': bloque}
+            if bloque in criterios_pendientes:
+                decision['revision_de_tabla'] = True
+                pasos.append(f"Para corregir el bloque {bloque}: {criterios_pendientes[bloque]}")
             pasos.append(f'Siguiente paso: aportar contenido corregido para el bloque {bloque} y comprobarlo de nuevo.')
         else:
             pasos.append('La revisión local terminó. El alcance de cada comprobación figura arriba.')
@@ -461,7 +488,10 @@ class ConflictoDeEnvio(ValueError):
     pass
 
 
-def respuesta_revision(resultados, envio, mision):
+def respuesta_revision(resultados, envio, mision, plan):
+    # El editor recibe la fuente exacta, incluso al retomar revisiones anteriores.
+    resultados = [{**r, 'fuente': bloque[1]} if r['estado'] == 'criterios_incumplidos' else r
+                  for r, bloque in zip(resultados, plan, strict=True)]
     return {**respuesta_bloques(resultados), 'revision_espacio': {'id': envio, 'mision': mision}}
 
 
@@ -474,7 +504,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
         raise ConflictoDeEnvio('La revisión cambió. Retoma el espacio antes de corregir.')
     plan, resultados = json.loads(fila[1]), json.loads(fila[2])
     if fila[0] == destino:
-        return respuesta_revision(resultados, destino, mision)
+        return respuesta_revision(resultados, destino, mision, plan)
     if len(resultados) != len(plan) or not 1 <= numero <= len(plan):
         raise ConflictoDeEnvio('Retoma la revisión y selecciona un bloque disponible.')
     indice = numero - 1
@@ -491,7 +521,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente):
     db.execute("""INSERT INTO revisiones(proyecto,mision,envio,plan,resultados) VALUES(?,?,?,?,?)""",
                (proyecto, mision, destino, json.dumps(plan, ensure_ascii=False),
                 json.dumps(resultados, ensure_ascii=False)))
-    return respuesta_revision(resultados, destino, mision)
+    return respuesta_revision(resultados, destino, mision, plan)
 
 
 def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, origen=None, automatica=False, retirar=False):
@@ -549,7 +579,7 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                 resultados = json.loads(db.execute('SELECT resultados FROM revisiones WHERE rowid=?',
                                                     (revision,)).fetchone()[0])
                 if len(resultados) == len(plan):
-                    return respuesta_revision(resultados, str(envio), mision)
+                    return respuesta_revision(resultados, str(envio), mision, plan)
                 if automatica and not db.execute('SELECT 1 FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
                                                  (proyecto, mision, envio)).fetchone():
                     raise ConflictoDeEnvio('La recuperación automática de esta revisión ya no está autorizada.')

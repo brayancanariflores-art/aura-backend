@@ -465,7 +465,18 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(tabla['filas'], [['1', '2']])
         self.assertEqual(nueva['espacio'][1], inicial['espacio'][1])
         self.assertEqual(enviar(orden).json(), nueva)
+        self.assertEqual(tabla['fuente'], 'A,B\n1,2\n')
+        with patch.object(self.aura.ai_client.chat.completions, 'create', side_effect=AssertionError('Modelo')):
+            plan = enviar('Plan revisado del espacio de trabajo').json()
+        self.assertIn('Filas observadas: 1 de 2', plan['respuesta'])
+        self.assertIn('filas faltantes (1)', plan['respuesta'])
+        self.assertEqual(plan['revision_espacio']['bloque'], 1)
+        self.assertEqual(enviar('Retomar espacio de trabajo').json(), nueva)
         self.assertEqual(enviar(orden.replace('bloque 1', 'bloque 2')).status_code, 409)
+        corregir = 'Corregir bloque 1 de ' + nueva['revision_espacio']['id']
+        final = enviar(corregir + '\nA,B\n1,2\n3,4').json()
+        self.assertEqual(final['espacio'][0]['estado'], 'criterios_cumplidos')
+        self.assertNotIn('filas faltantes', enviar('Estado del espacio de trabajo').json()['respuesta'])
 
     def test_chat_cambia_lector_segun_diagnostico(self):
         def revisar(formato, contenido):
@@ -505,6 +516,7 @@ class ChatPrivado(unittest.TestCase):
         estado = enviar('Estado del espacio de trabajo').json()['respuesta']
         self.assertIn('Columnas obligatorias: requiere corrección', estado)
         self.assertNotIn('Serie', estado)
+        self.assertIn('Ausentes: 1. Repetidas: 1.', estado)
         self.assertEqual(enviar(csv + reglas.replace('"filas":2', '"filas":true')).status_code, 422)
         corregida = 'Espacio de trabajo\n```\n[{"Serie":"A","Zona":"N"},{"Serie":"B","Zona":"S"}]\n```'
         tabla = enviar(corregida + reglas).json()['espacio'][0]

@@ -4696,8 +4696,9 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
                 diagnostico += " AURA volverá a comprobarlos cuando se complete una tarea del proyecto."
         nota = encabezado + "\n" + diagnostico
         resumen = nota + ("\n" + resumen if resumen else "")
-        if normalizar_recuerdo(pregunta) == normalizar_recuerdo(f'Plan revisado para {proyecto}'):
-            return f"Plan de recuperación para {proyecto}\n" + resumen
+    revision_tabla = estado_espacio.get('revision_espacio', {}).get('revision_de_tabla')
+    if (contraste or revision_tabla) and normalizar_recuerdo(pregunta) == normalizar_recuerdo(f'Plan revisado para {proyecto}'):
+        return f"Plan de recuperación para {proyecto}\n" + resumen
     try:
         tareas = listar_tareas(proyecto, None)
     except sqlite3.Error:
