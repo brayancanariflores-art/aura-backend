@@ -718,6 +718,24 @@ class ChatPrivado(unittest.TestCase):
         self.assertIn(' -> '.join(tareas), respuesta)
         self.assertIn('Ausente del diagrama', respuesta)
         self.assertEqual(actual['vinculos_pendientes'][1]['motivo'], 'ausente')
+        def guardar(fuente, bloque=1, base=nueva):
+            return self.chat.post('/chat', headers=self.headers, json={'espacio_proyecto': proyecto,
+                'texto': f'Guardar diagrama {bloque} de {base}\n{fuente}'})
+        self.assertEqual(guardar('A -> A').status_code, 422)
+        self.assertEqual(guardar(propuesta['fuente'], 2).status_code, 422)
+        guardado = guardar(propuesta['fuente'])
+        guardado.raise_for_status()
+        destino = guardado.json()['revision_espacio']['id']
+        self.assertNotEqual(destino, nueva)
+        self.assertEqual(guardado.json()['espacio'][1]['estado'], 'criterios_cumplidos')
+        self.assertEqual(guardar(propuesta['fuente']).json()['revision_espacio']['id'], destino)
+        self.assertEqual(guardar('Otra tarea').status_code, 409)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as editores:
+            intentos = list(editores.map(lambda n: guardar(propuesta['fuente'] + '\n' + n, base=destino),
+                                        ('Comprobar sello', 'Comprobar fecha')))
+        self.assertEqual(sorted(r.status_code for r in intentos), [200, 409])
+        self.assertEqual(motor.obtener(eid), anterior)
         duplicada = self.aura.guardar_tarea(proyecto, 'Firmar GUÍA')['id']
         self.assertNotEqual(duplicada, tareas[1])
         ambigua = espacio('Firmar guía -> ' + tareas[0], 2)
