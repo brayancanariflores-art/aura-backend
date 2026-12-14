@@ -81,7 +81,7 @@ if ai_client is None:
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
-from espacio_chat import borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
+from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -3101,13 +3101,7 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_ev
                 return {'motivo': 'requisitos_pendientes', 'requisitos_faltantes': faltan}
             nombre = next(n for n, t in vinculadas.items() if t['id'] == tarea_id)
             dependencias = diagrama['dependencias']
-            pendientes = list(dependencias[nombre])
-            ancestros = set()
-            while pendientes:
-                previo = pendientes.pop()
-                if previo not in ancestros:
-                    ancestros.add(previo)
-                    pendientes.extend(dependencias[previo])
+            ancestros = ancestros_del_paso(dependencias, nombre)
             datos = {'tareas_previas': sorted(vinculadas[a]['id'] for a in ancestros)}
             if bloque_evidencia is not None:
                 r = resultados[bloque_evidencia - 1] if bloque_evidencia <= len(resultados) else {}
@@ -4171,6 +4165,18 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             if not detectar and not fuente.strip():
                 raise HTTPException(422, "Incluye el contenido corregido del bloque")
             correccion = (origen, int(bloque[2]), None if detectar else fuente, bloque[1].casefold())
+            if bloque[1].casefold() == 'previsualizar diagrama':
+                try:
+                    ejecucion = ejecuciones.ultima_del_proyecto(proyecto)
+                    ids = set()
+                    if ejecucion and ejecucion['estado'] not in ('finalizada', 'cancelada'):
+                        for paso in ejecucion['pendientes']:
+                            ref = paso.get('diagrama') or {}
+                            if ref.get('bloque') == int(bloque[2]) and ref.get('mision', '') == mision:
+                                ids.add(paso['tarea_id'])
+                    correccion += (listar_tareas(proyecto, None) if ids else (), sorted(ids))
+                except sqlite3.Error:
+                    correccion += (None, ())
         plan = None if retomar or correccion else plan_espacio(pregunta)
         if not retomar and not correccion and not isinstance(plan, list):
             raise HTTPException(422, (plan or {}).get('respuesta', 'Indica los bloques que quieres revisar'))
