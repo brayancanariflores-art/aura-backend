@@ -146,6 +146,8 @@ class Ejecuciones:
                      'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
         if dato.get('motivo'):
             evidencia['motivo'] = dato['motivo']
+        if dato.get('motivo') == 'requisitos_pendientes' and dato.get('requisitos_faltantes'):
+            evidencia['requisitos_faltantes'] = dato['requisitos_faltantes']
         if dato.get('motivo') == 'registro_ocupado' and fila['modo'] == 'continuo':
             ultimo, = db.execute('SELECT evento FROM historial_ejecucion WHERE ejecucion=? AND revision=?',
                                  (fila['id'], fila['revision'])).fetchone()

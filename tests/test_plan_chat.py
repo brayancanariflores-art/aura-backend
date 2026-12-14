@@ -443,7 +443,9 @@ class ChatPrivado(unittest.TestCase):
         tarea = self.aura.guardar_tarea(proyecto, 'Revisar ensayo aislado')['id']
         def chat(texto):
             return self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'espacio_proyecto': proyecto}).json()
-        texto = f'Espacio de trabajo\n```dependencias\n{previo} -> {tarea}\n```'
+        intermedio = self.aura.guardar_tarea(proyecto, 'Contrastar muestras de ensayo')['id']
+        self.chat.post('/tareas/' + intermedio + '/completar', headers=self.headers).raise_for_status()
+        texto = f'Espacio de trabajo\n```dependencias\n{previo} -> {intermedio}\n{intermedio} -> {tarea}\n{previo} -> {tarea}\n```'
         revision = chat(texto)['revision_espacio']['id']
         eid = str(uuid.uuid4())
         ruta = '/autonomia/ejecuciones'
@@ -460,10 +462,21 @@ class ChatPrivado(unittest.TestCase):
             bloqueada = control('aprobar', 0)
             self.assertEqual(bloqueada['estado'], 'bloqueada')
             self.assertEqual(bloqueada['evidencias'][-1]['motivo'], 'requisitos_pendientes')
+            with patch.object(self.aura.ai_client.chat.completions, 'create', side_effect=AssertionError('Modelo')):
+                resumen = self.chat.post('/chat', headers=self.headers,
+                                         json={'texto': '¿Qué bloquea el Proyecto Centinela?'}).json()['respuesta']
+            self.assertIn('Preparar ensayo aislado', resumen)
+            self.assertNotIn(intermedio, resumen)
+            self.assertEqual(motor.obtener(eid)['revision'], bloqueada['revision'])
+            faltantes = bloqueada['evidencias'][-1].get('requisitos_faltantes')
+            self.assertEqual(faltantes, [{'nombre': 'Preparar ensayo aislado', 'tarea_id': previo,
+                                          'estado': 'pendiente'}])
             self.chat.post('/tareas/' + previo + '/completar', headers=self.headers).raise_for_status()
             espera = control('reanudar', bloqueada['revision'])
             fin = control('aprobar', espera['revision'])
             self.assertEqual(fin['estado'], 'finalizada')
+            self.assertEqual(fin['evidencias'][0]['requisitos_faltantes'], faltantes)
+            self.assertNotIn('requisitos_faltantes', fin['evidencias'][-1])
             self.assertEqual(fin['evidencias'][-1]['estado_observado'], 'pendiente')
             eid = str(uuid.uuid4())
             dato['id_envio'] = eid
