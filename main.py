@@ -3032,6 +3032,11 @@ def cambios_del_plan(original, nuevo):
     return cambios
 
 
+def vinculos_del_proyecto(conn, proyecto, diagrama):
+    filas = conn.execute('SELECT id, descripcion, estado FROM tareas WHERE proyecto=? COLLATE NOCASE', (proyecto,))
+    return vincular_pasos(diagrama, [dict(id=i, descripcion=d, estado=e) for i, d, e in filas])
+
+
 def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_evidencia=None):
     ambito = (proyecto, referencia.get('mision', ''))
     fila = conn.execute("""SELECT envio, resultados, plan FROM espacio.revisiones
@@ -3062,6 +3067,8 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_ev
             resultados = json.loads(fila[1])
             diagrama = resultados[indice] if indice < len(resultados) else {}
             if diagrama.get('tipo') == 'dependencias' and diagrama.get('estado') == 'orden_comprobado':
+                vinculadas = vinculos_del_proyecto(conn, proyecto, diagrama)
+                bloqueo['ids_del_diagrama'] = [t['id'] for t in vinculadas.values()]
                 bloqueo['diagrama_para_preparar'] = {**referencia, 'revision': fila[0]}
         return bloqueo
     resultados = json.loads(fila[1])
@@ -3071,8 +3078,7 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_ev
     diagrama = resultados[bloque - 1]
     if diagrama.get('tipo') != 'dependencias' or diagrama.get('estado') != 'orden_comprobado':
         return {'motivo': 'diagrama_no_vigente'}
-    filas = conn.execute('SELECT id, descripcion, estado FROM tareas WHERE proyecto=? COLLATE NOCASE', (proyecto,))
-    vinculadas = vincular_pasos(diagrama, [dict(id=i, descripcion=d, estado=e) for i, d, e in filas])
+    vinculadas = vinculos_del_proyecto(conn, proyecto, diagrama)
     for tarea, faltan in evaluar_requisitos(diagrama, vinculadas):
         if tarea['id'] == tarea_id:
             if faltan:
@@ -4773,6 +4779,12 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
                 diagnostico = "El registro actual ya coincide. La comprobación automática está pendiente."
             elif contraste.get('motivo') == 'requisitos_pendientes':
                 diagnostico += " AURA volverá a comprobarlos cuando se complete una tarea del proyecto."
+        vinculos = contraste.get('vinculos_pendientes', [])
+        if vinculos:
+            for vinculada, etiqueta in ((True, 'Con vínculo único'), (False, 'Sin vínculo único')):
+                ids = [v['tarea_id'] for v in vinculos if v['vinculada'] == vinculada]
+                if ids:
+                    diagnostico += '\n' + etiqueta + ': ' + ', '.join(ids) + '.'
         if contraste.get('pasos_anticipados'):
             numeros = ', '.join(map(str, contraste['pasos_anticipados']))
             diagnostico += f" Pasos ya verificados durante la espera: {numeros}."
