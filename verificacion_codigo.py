@@ -11,7 +11,7 @@ def leer_bloque_delimitado(texto):
     if not apertura:
         return None
     cerca, lenguaje = apertura.groups()
-    cierre = re.compile(r"^" + cerca[0] + "{" + str(len(cerca)) + r",}[ \t]*(?=\r?$)", re.M).search(texto, apertura.end())
+    cierre = re.compile(r"^ {0,3}" + cerca[0] + "{" + str(len(cerca)) + r",}[ \t]*(?=\r?$)", re.M).search(texto, apertura.end())
     if not cierre:
         return None
     return lenguaje.lower(), texto[apertura.end():cierre.start()], texto[cierre.end():].lstrip()
@@ -26,8 +26,14 @@ def verificar_fragmento(pregunta):
     ):
         return None
     texto = pregunta[marca.start():]
-    if not re.match(r"(?:`{3,}|~{3,})(?:python|py|python3)[ \t]*\r?\n", texto, re.I):
-        return None
+    apertura = re.match(r"(?:`{3,}|~{3,})([^\r\n]*)", texto)
+    etiqueta = apertura[1].strip().casefold()
+    if etiqueta not in {"python", "py", "python3"}:
+        if not re.search(r"\bpython\b", pregunta[:marca.start()], re.I):
+            return None
+        if etiqueta:
+            return {"respuesta": "El pedido indica Python y el bloque indica otro lenguaje. Revisa la etiqueta.",
+                    "verificacion_codigo": {"estado": "sin_verificar", "ejecutado": False}}
     bloque = leer_bloque_delimitado(texto)
     if not bloque or bloque[2] or not bloque[1].strip():
         return {"respuesta": "Incluye un único bloque Python completo para comprobar su sintaxis.",

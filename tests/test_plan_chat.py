@@ -244,6 +244,11 @@ class ChatPrivado(unittest.TestCase):
                     evidencia = dato['verificacion_codigo']
                     self.assertFalse(evidencia['ejecutado'])
                     self.assertEqual(evidencia['estado'], 'compila' if orden.startswith('Repara') else 'error_sintaxis')
+            for etiqueta, estado in (('', 'compila'), ('javascript', 'sin_verificar')):
+                pedido = 'Valida mi código Python:\n~~~' + etiqueta + '\nraise RuntimeError()\n  ~~~~'
+                respuesta = self.chat.post('/chat', headers=self.headers, json={'texto': pedido}).json()
+                self.assertEqual(respuesta['verificacion_codigo']['estado'], estado)
+                self.assertFalse(respuesta['verificacion_codigo']['ejecutado'])
             incompleto = self.chat.post('/chat', headers=self.headers, json={'texto':
                 'Comprueba este código Python:\n````python\nx = 1\n```'}).json()
             self.assertEqual(incompleto['verificacion_codigo']['estado'], 'sin_verificar')
