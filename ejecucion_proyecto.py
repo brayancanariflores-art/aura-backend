@@ -70,6 +70,26 @@ class Ejecuciones:
                 detalle['comprobacion_actual'] = self._evidencia_paso(fila, detalle['pendientes'][0])
             return detalle
 
+    def discrepancia_para_plan(self, proyecto, mision=''):
+        """Contrasta de nuevo la expectativa vigente sin reactivar el paso."""
+        with self.conectar() as db:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN')
+            fila = db.execute("""SELECT * FROM ejecuciones_proyecto
+                WHERE proyecto=? COLLATE NOCASE AND estado='bloqueada'""", (proyecto,)).fetchone()
+            if fila is None:
+                return None
+            paso = self._alcance_vigente(db, fila)[fila['siguiente']]
+            if paso.get('diagrama', {}).get('mision', '') != mision:
+                return None
+            ultimo = db.execute("""SELECT detalle FROM historial_ejecucion
+                WHERE ejecucion=? AND evento='requiere_revision' ORDER BY revision DESC LIMIT 1""",
+                (fila['id'],)).fetchone()
+            if not ultimo or json.loads(ultimo[0]).get('veredicto') != 'contradicha_por_sqlite':
+                return None
+            actual = self._evidencia_paso(fila, paso)
+            return {k: actual[k] for k in ('paso', 'tarea_id', 'estado_afirmado', 'estado_observado', 'veredicto')}
+
     def _detalle(self, db, fila):
         alcance = self._alcance_vigente(db, fila)
         eventos = db.execute('SELECT revision,evento,detalle,creado FROM historial_ejecucion WHERE ejecucion=? ORDER BY revision',
