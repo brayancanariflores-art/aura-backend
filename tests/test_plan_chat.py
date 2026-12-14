@@ -659,7 +659,27 @@ class ChatPrivado(unittest.TestCase):
         self.assertIn('bloque 2', chat('Plan revisado del espacio de trabajo')['respuesta'])
         pedido.pop('diagrama')
         self.assertEqual(autorizar().status_code, 422)
-        self.aura.ejecuciones.control(eid, 'cancelar', resultado['revision'])
+        origen = revision['revision_espacio']['id']
+        nueva = chat('Corregir bloque 2 de ' + origen + '\nA,B\n1,2\n3,4')['revision_espacio']['id']
+        motor = self.aura.ejecuciones
+        actual = motor.ultima_del_proyecto(proyecto, revisar_bloqueo=True)
+        self.assertEqual(actual['comprobacion_actual']['revision_propuesta'], nueva)
+        def renovar(destino, confirmar):
+            return self.chat.post(f'/autonomia/ejecuciones/{eid}/revision-espacio', headers=self.headers,
+                                  json={'revision':resultado['revision'], 'destino':destino, 'confirmar':confirmar})
+        self.assertEqual(renovar('r-' + str(uuid.uuid4()), True).status_code, 409)
+        self.assertEqual(renovar(nueva, False).json()['pasos'], [1, 3])
+        self.assertEqual(motor.obtener(eid), resultado)
+        vinculada = renovar(nueva, True).json()
+        self.assertEqual(vinculada['estado'], 'bloqueada')
+        self.assertEqual(vinculada['evidencias'], resultado['evidencias'])
+        self.assertEqual(renovar(nueva, True).status_code, 409)
+        motor.control(eid, 'reanudar', vinculada['revision'])
+        motor.continuar(eid)
+        final = motor.obtener(eid)
+        self.assertEqual(final['estado'], 'finalizada')
+        self.assertEqual([e['diagrama']['revision'] for e in final['evidencias']], [origen, origen, nueva, nueva])
+
 
     def test_continuo_verifica_pasos_disponibles_durante_espera(self):
         proyecto = 'Proyecto Centinela'
