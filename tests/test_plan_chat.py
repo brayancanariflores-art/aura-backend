@@ -367,6 +367,26 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(r.json()['respuesta'], 'Búsqueda de prueba')
             buscar.assert_called_once()
 
+    def test_cita_incompleta_no_descarta_las_fuentes_validas(self):
+        primera = SimpleNamespace(url='https://example.org/uno', title='Primera\nfuente')
+        segunda = SimpleNamespace(url='https://example.org/dos', title=None)
+        danada = SimpleNamespace(url='https://[', title='Referencia incompleta')
+        respuesta = SimpleNamespace(status='completed', output_text='Resumen de muestra.',
+            output=[SimpleNamespace(content=[SimpleNamespace(annotations=[primera, danada, primera, segunda])])])
+        def enviar(texto):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': texto})
+            r.raise_for_status()
+            return r.json()['respuesta']
+
+        with patch.object(self.aura.ai_client.responses, 'create', return_value=respuesta) as buscar:
+            self.assertEqual(enviar('Busca noticias sobre el lote ficticio'), 'Resumen de muestra.')
+            fuentes = enviar('Dame las fuentes')
+            self.assertEqual(fuentes.splitlines(), ['- Primera fuente: https://example.org/uno',
+                                                    '- Fuente: https://example.org/dos'])
+            buscar.assert_called_once()
+            respuesta.output[0].content[0].annotations = [danada]
+            self.assertIn('No pude obtener fuentes verificables', enviar('Busca noticias sobre el lote ficticio'))
+
     def test_busqueda_interrumpida_no_avala_un_resumen(self):
         cita = SimpleNamespace(url='https://example.org/muestra', title='Muestra')
         parcial = SimpleNamespace(status='incomplete', output_text='Conclusión sin terminar',

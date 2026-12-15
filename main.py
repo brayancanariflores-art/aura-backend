@@ -947,26 +947,32 @@ def web_search(query, ahora=None):
         )
         if getattr(resultado, "status", None) != "completed":
             return "La búsqueda no se completó. Puedes volver a intentarlo."
-        fuentes = []
-        for item in resultado.output or []:
-            for contenido in getattr(item, "content", []) or []:
-                for anotacion in getattr(contenido, "annotations", []) or []:
-                    url = getattr(anotacion, "url", None)
-                    titulo = getattr(anotacion, "title", None)
-                    if not isinstance(url, str):
-                        continue
-                    parsed = urlparse(url)
-                    if parsed.scheme != "https" or not parsed.hostname:
-                        continue
-                    if url not in [f[1] for f in fuentes]:
-                        fuentes.append((titulo or "Fuente", url))
+        fuentes = {}
+        anotaciones = (anotacion for item in resultado.output or []
+                       for contenido in getattr(item, "content", []) or []
+                       for anotacion in getattr(contenido, "annotations", []) or [])
+        for anotacion in anotaciones:
+            url = getattr(anotacion, "url", None)
+            titulo = getattr(anotacion, "title", None)
+            if not isinstance(url, str) or url in fuentes or re.search(r"[\s\x00-\x1f\x7f]", url):
+                continue
+            try:
+                parsed = urlparse(url)
+                if parsed.scheme != "https" or not parsed.hostname:
+                    continue
+            except ValueError:
+                continue
+            nombre = " ".join(titulo.split()) if isinstance(titulo, str) else ""
+            fuentes[url] = nombre or "Fuente"
+            if len(fuentes) == 6:
+                break
         if not fuentes:
             return "No pude obtener fuentes verificables para esa búsqueda. No presentaré noticias sin fuentes."
         texto = (resultado.output_text or "").strip()
         if not texto:
             return "Encontré fuentes, pero no pude generar un resumen fiable."
         texto += SECCION + "\n".join(
-            f"- {titulo}: {url}" for titulo, url in fuentes[:6]
+            f"- {titulo}: {url}" for url, titulo in fuentes.items()
         )
         return texto
     except Exception as exc:
