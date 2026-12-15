@@ -28,18 +28,46 @@ def objeto_sin_duplicados(pares):
     return objeto
 
 
+class NumeroJSON(str):
+    """Token numérico validado por el lector JSON; conserva su escritura original."""
+
+
+def entero_tabla(token):
+    # Los demás enteros ya tienen escritura canónica y conservan el límite del lector.
+    return NumeroJSON(token) if token == '-0' else int(token)
+
+
+def constante_invalida(token):
+    raise ValueError(f'{token} no es un número JSON válido.')
+
+
+def cargar_datos_json(texto):
+    return json.loads(texto, parse_float=NumeroJSON, parse_int=entero_tabla,
+                      parse_constant=constante_invalida, object_pairs_hook=objeto_sin_duplicados)
+
+
+def texto_json(valor):
+    if isinstance(valor, NumeroJSON):
+        return str(valor)
+    if isinstance(valor, list):
+        return '[' + ', '.join(map(texto_json, valor)) + ']'
+    if isinstance(valor, dict):
+        return '{' + ', '.join(f'{texto_json(k)}: {texto_json(v)}' for k, v in valor.items()) + '}'
+    return json.dumps(valor, ensure_ascii=False)
+
+
 def tabla_de_objetos(registros):
     if not isinstance(registros, list) or not registros or not all(isinstance(r, dict) for r in registros):
         raise ValueError('Se necesita una lista de objetos JSON.')
     claves = list(registros[0])
     if any(r.keys() != registros[0].keys() for r in registros):
         raise ValueError('Los objetos tienen campos distintos.')
-    return tabla(claves, [[v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    return tabla(claves, [[str(v) if isinstance(v, str) else texto_json(v)
                           for v in (r[k] for k in claves)] for r in registros])
 
 
 def leer_json(texto):
-    return tabla_de_objetos(json.loads(texto, object_pairs_hook=objeto_sin_duplicados))
+    return tabla_de_objetos(cargar_datos_json(texto))
 
 
 def leer_jsonl(texto):
@@ -50,7 +78,7 @@ def leer_jsonl(texto):
         if len(registros) == 100:
             raise ValueError('Se admiten hasta 100 registros por bloque.')
         try:
-            objeto = json.loads(linea, object_pairs_hook=objeto_sin_duplicados)
+            objeto = cargar_datos_json(linea)
             if not isinstance(objeto, dict):
                 raise ValueError('Se esperaba un objeto.')
         except ValueError as error:

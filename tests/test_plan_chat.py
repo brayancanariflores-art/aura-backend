@@ -711,6 +711,27 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(tabla['estado'], 'criterios_cumplidos')
             modelo.assert_not_called()
 
+    def test_tablas_json_conservan_precision_y_rechazan_constantes_invalidas(self):
+        def revisar(formato, registro):
+            contenido = '[' + registro + ']' if formato == 'json' else registro
+            texto = f'Espacio de trabajo\n```{formato}\n{contenido}\n```'
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': texto})
+            r.raise_for_status()
+            return r.json()['espacio'][0]
+
+        for formato in ('json', 'jsonl'):
+            with self.subTest(formato=formato):
+                registro = '{"medida":0.12345678901234567890,"serie":[1e400,"1e400",{"cero":-0}]}'
+                tabla = revisar(formato, registro)
+                self.assertEqual(tabla['estado'], 'estructura_comprobada')
+                self.assertEqual(tabla['filas'][0], ['0.12345678901234567890', '[1e400, "1e400", {"cero": -0}]'])
+                for constante in ('NaN', 'Infinity', '-Infinity'):
+                    fallo = revisar(formato, '{"valor":' + constante + '}')
+                    self.assertEqual(fallo['estado'], 'requiere_revision')
+                    self.assertNotIn('filas', fallo)
+                    if formato == 'jsonl':
+                        self.assertIn('línea 1', fallo['detalle'])
+
     def test_tsv_respeta_columnas_y_detecta_filas_incompletas(self):
         def revisar(ultima):
             texto = ('Espacio de trabajo\n```tsv\nSerie\tZona, sector\tCantidad\n'
