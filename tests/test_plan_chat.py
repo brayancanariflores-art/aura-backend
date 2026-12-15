@@ -445,6 +445,20 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(usados[:2], ['Dato de muestra'] * 2)
             self.assertIn('pendiente', usados[4])
 
+            self.assertIn('con fuentes: 3', salida.json()['respuesta'])
+            self.assertIn('sin ejecutar por el límite: 1', salida.json()['respuesta'])
+
+            modelo.side_effect = respuestas
+            buscar.side_effect = [buscar.return_value, 'La búsqueda no se completó.', buscar.return_value]
+            parcial = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
+            self.assertIn('con fuentes: 2', parcial.json()['respuesta'])
+            self.assertIn('sin fuentes verificables: 1', parcial.json()['respuesta'])
+            self.assertIn('sin ejecutar por el límite: 1', parcial.json()['respuesta'])
+            self.assertEqual(buscar.call_count, 6)
+            fuentes = self.chat.post('/chat', headers=self.headers, json={'texto': 'Dame las fuentes'})
+            self.assertEqual(fuentes.json()['respuesta'], '- Muestra: https://example.org/lote')
+            buscar.side_effect = None
+
             respuestas[1].choices[0].finish_reason = 'length'
             modelo.side_effect = respuestas
             with patch.object(self.aura, 'guardar_en_historial') as historial:

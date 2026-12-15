@@ -4500,6 +4500,9 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             if response_message.tool_calls:
                 messages.append(response_message.model_dump(exclude_none=True))
                 consultas = {}
+                sin_fuentes = 0
+                omitidas_por_limite = set()
+                solicitudes_invalidas = 0
                 for tool_call in response_message.tool_calls:
                     result = "Herramienta no disponible."
                     if tool_call.function.name == "web_search":
@@ -4512,6 +4515,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                             if clave in consultas:
                                 result = consultas[clave]
                             elif len(consultas) >= 3:
+                                omitidas_por_limite.add(clave)
                                 result = "Consulta pendiente: se alcanzó el límite de tres búsquedas por turno."
                             else:
                                 result = web_search(query.strip(), ahora)
@@ -4519,9 +4523,14 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                                 if separador:
                                     fuentes_consultadas.extend(lista.splitlines())
                                     result = sin_citas(resumen)
+                                else:
+                                    sin_fuentes += 1
                                 consultas[clave] = result
                         except (ValueError, TypeError):
+                            solicitudes_invalidas += 1
                             result = "Argumentos de búsqueda no válidos."
+                    else:
+                        solicitudes_invalidas += 1
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tool_call.id,
@@ -4532,6 +4541,15 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     assistant_reply = mensaje_de_chat_completo(second_response).content
                 else:
                     assistant_reply = "No obtuve fuentes verificables para responder a esta consulta. Puedes volver a intentarlo."
+                if assistant_reply and (sin_fuentes or omitidas_por_limite or solicitudes_invalidas):
+                    cobertura = [f"con fuentes: {len(consultas) - sin_fuentes}"]
+                    if sin_fuentes:
+                        cobertura.append(f"sin fuentes verificables: {sin_fuentes}")
+                    if omitidas_por_limite:
+                        cobertura.append(f"sin ejecutar por el límite: {len(omitidas_por_limite)}")
+                    if solicitudes_invalidas:
+                        cobertura.append(f"solicitudes inválidas: {solicitudes_invalidas}")
+                    assistant_reply += "\n\nBúsquedas del turno — " + ", ".join(cobertura) + "."
             else:
                 assistant_reply = response_message.content
 
