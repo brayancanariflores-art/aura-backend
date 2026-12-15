@@ -559,6 +559,27 @@ def contrastar_dependencias(diagrama, tareas, *, mostrar_nombres=False):
     return ' '.join(lineas)
 
 
+class ConflictoDeEnvio(ValueError):
+    pass
+
+
+def leer_resultados_guardados(datos, total):
+    mensaje = 'La evidencia guardada está incompleta o no se puede leer. No se pudo confirmar esta revisión.'
+    try:
+        resultados = json.loads(datos)
+    except (ValueError, TypeError, RecursionError) as error:
+        raise ConflictoDeEnvio(mensaje) from error
+    if not isinstance(resultados, list) or not 1 <= total <= 4 or len(resultados) > total:
+        raise ConflictoDeEnvio(mensaje)
+    for resultado in resultados:
+        if not isinstance(resultado, dict) or not all(
+            isinstance(resultado.get(campo), str) and resultado[campo].strip()
+            for campo in ('tipo', 'estado', 'detalle')
+        ):
+            raise ConflictoDeEnvio(mensaje)
+    return resultados
+
+
 def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_nombres=False):
     """Instantánea de la última revisión del ámbito, sin reanudar ni transmitir contenido."""
     if not ruta.is_file():
@@ -577,9 +598,7 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
         plan, datos, envio = fila
         plan = json.loads(plan)
         total = len(plan)
-        resultados = json.loads(datos)
-        if not isinstance(resultados, list) or not 1 <= total <= 4 or len(resultados) > total:
-            raise ValueError('Registro incompleto')
+        resultados = leer_resultados_guardados(datos, total)
         descripciones = {
             ('tabla', 'estructura_comprobada'): 'Se comprobó la estructura de la tabla.',
             ('codigo', 'compila'): 'Python compiló el código. Falta comprobar su comportamiento.',
@@ -664,10 +683,6 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
 
 def evidencia_del_espacio(ruta, proyecto, mision=''):
     return estado_del_espacio(ruta, proyecto, mision).get('respuesta')
-
-
-class ConflictoDeEnvio(ValueError):
-    pass
 
 
 def propuesta_relectura(resultados):
@@ -773,7 +788,8 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
     destino = 'r-' + str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(identidad, ensure_ascii=False)))
     if not fila or (fila[0] != origen and (previa or fila[0] != destino)):
         raise ConflictoDeEnvio('La revisión cambió. Retoma el espacio antes de corregir.')
-    plan, resultados = json.loads(fila[1]), json.loads(fila[2])
+    plan = json.loads(fila[1])
+    resultados = leer_resultados_guardados(fila[2], len(plan))
     if fila[0] == destino:
         return respuesta_revision(resultados, destino, mision, plan)
     if len(resultados) != len(plan) or (numero is not None and not 1 <= numero <= len(plan)):
@@ -861,8 +877,8 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                 # Los lectores concurrentes pueden consultar, pero solo un trabajador
                 # verifica el siguiente bloque. Las herramientas aquí son locales y acotadas.
                 db.execute('BEGIN IMMEDIATE')
-                resultados = json.loads(db.execute('SELECT resultados FROM revisiones WHERE rowid=?',
-                                                    (revision,)).fetchone()[0])
+                datos, = db.execute('SELECT resultados FROM revisiones WHERE rowid=?', (revision,)).fetchone()
+                resultados = leer_resultados_guardados(datos, len(plan))
                 terminada = len(resultados) == len(plan)
                 # Un reenvío puede consultar su recibo histórico. Solo la revisión vigente
                 # puede continuar trabajando o responder a una orden de reanudación.

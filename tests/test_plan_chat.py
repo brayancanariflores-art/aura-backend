@@ -938,6 +938,29 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(completa['cabeceras'], ['Serie', 'Zona, sector', 'Cantidad'])
         self.assertEqual(completa['filas'][1], ['B', 'Sur, exterior', ''])
 
+    def test_retomar_rechaza_resultados_guardados_incompletos(self):
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+
+        inicial = enviar('Espacio de trabajo\n```csv\nA,B\n1,2\n```').json()
+        envio = inicial['revision_espacio']['id']
+        import espacio_chat
+        with sqlite3.connect(Path(carpeta) / 'espacios.sqlite3') as db, \
+             patch.object(espacio_chat, 'revisar_bloque') as lector:
+            for guardado in ('{}', '[', '[{"tipo":"tabla"}]', '[null, null]'):
+                db.execute('UPDATE revisiones SET resultados=? WHERE envio=?', (guardado, envio))
+                db.commit()
+                estado = enviar('Estado del espacio de trabajo').json()
+                self.assertNotIn('revision_espacio', estado)
+                self.assertEqual(enviar('Retomar espacio de trabajo').status_code, 409)
+                self.assertEqual(enviar(f'Corregir bloque 1 de {envio}\nA,B\n1,3').status_code, 409)
+                registrado, = db.execute('SELECT resultados FROM revisiones WHERE envio=?', (envio,)).fetchone()
+                self.assertEqual(registrado, guardado)
+            lector.assert_not_called()
+
     def test_criterios_de_tabla_por_chat_y_evidencia_guardada(self):
         carpeta = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
