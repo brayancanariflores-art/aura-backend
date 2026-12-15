@@ -961,6 +961,36 @@ class ChatPrivado(unittest.TestCase):
                 self.assertEqual(registrado, guardado)
             lector.assert_not_called()
 
+    def test_recuperacion_comprueba_el_plan_antes_de_usar_lectores(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        ruta = Path(carpeta) / 'espacios.sqlite3'
+        def enviar(texto, proyecto):
+            return self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'espacio_proyecto': proyecto})
+
+        proyectos = ('Proyecto Centinela', 'Estrella Azul')
+        tabla = 'Espacio de trabajo\n```csv\nA,B\n1,2\n```'
+        with sqlite3.connect(ruta) as db:
+            for proyecto in proyectos:
+                envio = enviar(tabla, proyecto).json()['revision_espacio']['id']
+                db.execute("UPDATE revisiones SET resultados='[]' WHERE envio=?", (envio,))
+                db.execute("INSERT INTO recuperaciones VALUES(?,?,?)", (proyecto, '', envio))
+                db.commit()
+            # El primer bloque es válido y el segundo tiene criterios ilegibles.
+            plan = json.dumps([['csv', 'A,B\n1,2'], ['csv', 'A,B\n3,4', {'filas': True}]])
+            db.execute('UPDATE revisiones SET plan=? WHERE proyecto=?', (plan, proyectos[0]))
+            db.commit()
+            with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as lector:
+                espacio_chat.recuperar_espacios(ruta)
+                self.assertEqual(lector.call_count, 1)
+                self.assertEqual(enviar('Retomar espacio de trabajo', proyectos[0]).status_code, 409)
+                self.assertNotIn('revision_espacio', enviar('Estado del espacio de trabajo', proyectos[0]).json())
+                self.assertEqual(lector.call_count, 1)
+            registros = dict(db.execute('SELECT proyecto,resultados FROM revisiones'))
+            self.assertEqual(registros[proyectos[0]], '[]')
+            self.assertEqual(json.loads(registros[proyectos[1]])[0]['estado'], 'estructura_comprobada')
+
     def test_criterios_de_tabla_por_chat_y_evidencia_guardada(self):
         carpeta = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))

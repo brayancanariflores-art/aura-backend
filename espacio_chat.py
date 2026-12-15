@@ -227,11 +227,19 @@ LECTORES_TABLA = {'json', 'jsonl', 'csv', 'tsv', 'markdown'}
 ALIAS = {**dict.fromkeys(ETIQUETAS_PYTHON, 'python'), 'tex': 'latex', 'ndjson': 'jsonl', 'md': 'markdown'}
 
 
+def admite_criterios(formato):
+    return not formato or ALIAS.get(formato, formato) in LECTORES_TABLA
+
+
 def leer_criterios(texto):
     try:
         reglas = json.loads(texto, object_pairs_hook=objeto_sin_duplicados)
     except (ValueError, RecursionError):
         raise ValueError('Los criterios de tabla deben ser un objeto JSON válido.') from None
+    return validar_criterios(reglas)
+
+
+def validar_criterios(reglas):
     if not isinstance(reglas, dict) or not reglas or reglas.keys() - {'columnas', 'filas'}:
         raise ValueError('Indica columnas obligatorias, un número de filas o ambos en criterios-tabla.')
     if 'columnas' in reglas:
@@ -373,7 +381,7 @@ def plan_espacio(pregunta):
                 return {'respuesta': 'Usa hasta cuatro bloques con una línea de cierre del mismo tipo y longitud igual o mayor.'}
             formato, contenido, cuerpo = bloque
             if formato == 'criterios-tabla':
-                if not bloques or len(bloques[-1]) != 2 or bloques[-1][0] not in ('', 'csv', 'tsv', 'json', 'jsonl', 'ndjson', 'markdown', 'md'):
+                if not bloques or len(bloques[-1]) != 2 or not admite_criterios(bloques[-1][0]):
                     return {'respuesta': 'Coloca un solo bloque criterios-tabla después de la tabla que quieras verificar.'}
                 try:
                     reglas = leer_criterios(contenido)
@@ -563,6 +571,27 @@ class ConflictoDeEnvio(ValueError):
     pass
 
 
+def leer_plan_guardado(datos):
+    mensaje = 'El plan guardado está incompleto o no se puede leer.'
+    try:
+        plan = json.loads(datos, object_pairs_hook=objeto_sin_duplicados)
+        if not isinstance(plan, list) or not 1 <= len(plan) <= 4:
+            raise ValueError
+        for bloque in plan:
+            if not isinstance(bloque, list) or len(bloque) not in (2, 3):
+                raise ValueError
+            formato, fuente = bloque[:2]
+            if not isinstance(formato, str) or not isinstance(fuente, str) or not fuente.strip():
+                raise ValueError
+            if len(bloque) == 3:
+                if not admite_criterios(formato):
+                    raise ValueError
+                validar_criterios(bloque[2])
+    except (ValueError, TypeError, RecursionError) as error:
+        raise ConflictoDeEnvio(mensaje) from error
+    return plan
+
+
 def leer_resultados_guardados(datos, total):
     mensaje = 'La evidencia guardada está incompleta o no se puede leer. No se pudo confirmar esta revisión.'
     try:
@@ -596,7 +625,7 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
         if fila is None:
             return {}
         plan, datos, envio = fila
-        plan = json.loads(plan)
+        plan = leer_plan_guardado(plan)
         total = len(plan)
         resultados = leer_resultados_guardados(datos, total)
         descripciones = {
@@ -788,7 +817,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
     destino = 'r-' + str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(identidad, ensure_ascii=False)))
     if not fila or (fila[0] != origen and (previa or fila[0] != destino)):
         raise ConflictoDeEnvio('La revisión cambió. Retoma el espacio antes de corregir.')
-    plan = json.loads(fila[1])
+    plan = leer_plan_guardado(fila[1])
     resultados = leer_resultados_guardados(fila[2], len(plan))
     if fila[0] == destino:
         return respuesta_revision(resultados, destino, mision, plan)
@@ -853,7 +882,7 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                     db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
                                (proyecto, mision, envio))
                     return {'respuesta': 'Recuperación automática desactivada para esta revisión.'}
-                plan = json.loads(guardado)
+                plan = leer_plan_guardado(guardado)
             else:
                 datos = json.dumps(plan, ensure_ascii=False)
                 if not envio:
