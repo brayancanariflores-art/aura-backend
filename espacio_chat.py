@@ -8,6 +8,7 @@ import sqlite3
 import uuid
 from contextlib import closing
 
+from igualdad_numerica import miembros_exactos
 from verificacion_codigo import comprobar_compilacion, leer_bloque_delimitado
 
 
@@ -148,7 +149,16 @@ def revisar_python(texto):
 
 
 def presentar_formula(texto):
-    return dict(tipo='formula', fuente=texto, estado='presentada', detalle='Fórmula para visualizar.')
+    miembros = miembros_exactos(texto)
+    if miembros is None:
+        return dict(tipo='formula', fuente=texto, estado='presentada',
+                    detalle='Fórmula presentada. Su validez matemática queda por comprobar.')
+    izquierda, derecha = miembros
+    coincide = izquierda == derecha
+    veredicto = 'Igualdad numérica comprobada.' if coincide else 'Los miembros de la igualdad difieren.'
+    return dict(tipo='formula', fuente=texto, estado='igualdad_comprobada' if coincide else 'requiere_revision',
+                izquierda=str(izquierda), derecha=str(derecha),
+                detalle=f'{veredicto} Izquierda: {izquierda}. Derecha: {derecha}.')
 
 
 def revisar_dependencias(texto):
@@ -544,6 +554,8 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
             ('tabla', 'estructura_comprobada'): 'Se comprobó la estructura de la tabla.',
             ('codigo', 'compila'): 'Python compiló el código. Falta comprobar su comportamiento.',
             ('codigo', 'error_sintaxis'): 'Hay un error de sintaxis. Revisa y vuelve a presentar el código.',
+            ('formula', 'igualdad_comprobada'): 'Los valores exactos de ambos miembros coinciden.',
+            ('formula', 'requiere_revision'): 'Los valores exactos de ambos miembros difieren.',
             ('formula', 'presentada'): 'Fórmula presentada. Su validez matemática queda por comprobar.',
         }
         pasos = []

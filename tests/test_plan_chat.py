@@ -85,6 +85,22 @@ class ChatPrivado(unittest.TestCase):
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
 
+    def test_corrige_igualdad_en_el_espacio_del_proyecto(self):
+        def enviar(texto, **campos):
+            respuesta = self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela', **campos})
+            respuesta.raise_for_status()
+            return respuesta.json()
+
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            inicial = enviar('Espacio de trabajo\n```latex\n1/2 = 1/3\n```', espacio_envio=str(uuid.uuid4()))
+            self.assertEqual(inicial['espacio'][0]['estado'], 'requiere_revision')
+            anterior = inicial['revision_espacio']['id']
+            corregida = enviar(f'Corregir bloque 1 de {anterior}\n1/2 = 0.5')
+            self.assertEqual(corregida['espacio'][0]['estado'], 'igualdad_comprobada')
+            self.assertIn('valores exactos de ambos miembros coinciden', enviar('Estado del espacio de trabajo')['respuesta'])
+            modelo.assert_not_called()
+
     def test_chat_descarta_respuestas_truncadas(self):
         from contextlib import nullcontext
         mensaje = SimpleNamespace(content='Texto a medias', tool_calls=[])
