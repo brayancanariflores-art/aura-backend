@@ -336,6 +336,34 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(incompleto['verificacion_codigo']['estado'], 'sin_verificar')
             modelo.assert_not_called()
 
+    def test_analisis_actual_del_proyecto_usa_sus_tareas(self):
+        mensaje = SimpleNamespace(content='Análisis de prueba.', tool_calls=[])
+        cierre = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason='stop')])
+
+        def enviar(texto):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': texto})
+            r.raise_for_status()
+            return r.json()
+
+        with patch.object(self.aura, 'web_search', return_value='Resultado externo de prueba') as buscar, \
+             patch.object(self.aura.ai_client.chat.completions, 'create', return_value=cierre) as modelo, \
+             patch.object(self.aura, 'guardar_memorias_automaticas'):
+            for pedido in ('Analiza las tareas de Proyecto Centinela hoy.',
+                           '¿Qué tareas de este proyecto conviene priorizar esta semana?'):
+                respuesta = enviar(pedido)['respuesta']
+                self.assertIn('Localizar una caja', respuesta)
+                self.assertNotIn('Separar una referencia ajena', respuesta)
+                opciones = modelo.call_args.kwargs
+                self.assertNotIn('tools', opciones)
+                self.assertTrue(any('Localizar una caja' in m['content'] for m in opciones['messages']
+                                    if m['role'] == 'system'))
+            ambigua = enviar('Analiza hoy las tareas de Proyecto Centinela y Estrella Azul.')
+            self.assertEqual(ambigua['estado_contexto'], 'requiere_aclaracion')
+            buscar.assert_not_called()
+            externa = enviar('Analiza en internet las noticias de hoy sobre Proyecto Centinela.')
+            self.assertEqual(externa['respuesta'], 'Resultado externo de prueba')
+            buscar.assert_called_once()
+
     def test_chat_respeta_pedido_sin_busqueda_web(self):
         mensaje = SimpleNamespace(content='Explicación de prueba.', tool_calls=[])
         cierre = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason='stop')])
