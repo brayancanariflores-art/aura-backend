@@ -6,8 +6,11 @@ import sys
 from pathlib import Path
 
 
+ETIQUETAS_PYTHON = ("python", "py", "python3")
+
+
 def leer_bloque_delimitado(texto):
-    apertura = re.match(r"(`{3,}|~{3,})([\w-]*)[ \t]*\r?\n", texto)
+    apertura = re.match(r"(`{3,}|~{3,})[ \t]*([\w-]*)[ \t]*\r?\n", texto)
     if not apertura:
         return None
     cerca, lenguaje = apertura.groups()
@@ -28,7 +31,7 @@ def verificar_fragmento(pregunta):
     texto = pregunta[marca.start():]
     apertura = re.match(r"(?:`{3,}|~{3,})([^\r\n]*)", texto)
     etiqueta = apertura[1].strip().casefold()
-    if etiqueta not in {"python", "py", "python3"}:
+    if etiqueta not in ETIQUETAS_PYTHON:
         if not re.search(r"\bpython\b", pregunta[:marca.start()], re.I):
             return None
         if etiqueta:
@@ -160,7 +163,7 @@ def reparar_fragmento(pedido, cliente, modelo):
     if re.match(r"^(?:aura[, :]*)?repara (?:este |el )?(?:c[oó]digo|fragmento|m[oó]dulo) python\b",
                 pedido.strip(), re.I):
         bloque = leer_bloque_delimitado(pedido.strip().partition("\n")[2])
-        if not bloque or bloque[0] not in ("", "py", "python", "python3") or bloque[2] or not bloque[1].strip():
+        if not bloque or bloque[0] not in ("", *ETIQUETAS_PYTHON) or bloque[2] or not bloque[1].strip():
             return {"respuesta": "Incluye el módulo en un bloque Python delimitado para comprobarlo."}
         fuente = bloque[1]
         resultado = comprobar_compilacion(fuente)

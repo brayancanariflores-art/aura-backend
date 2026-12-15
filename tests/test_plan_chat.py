@@ -313,6 +313,19 @@ class ChatPrivado(unittest.TestCase):
                     evidencia = dato['verificacion_codigo']
                     self.assertFalse(evidencia['ejecutado'])
                     self.assertEqual(evidencia['estado'], 'compila' if orden.startswith('Repara') else 'error_sintaxis')
+            for etiqueta in ('python3', '  PyThOn3\t'):
+                bloque = '`' * 3 + etiqueta + '\r\nx = 1\r\nreturn x\r\n```'
+                with self.subTest(etiqueta=etiqueta):
+                    directo = self.chat.post('/chat', headers=self.headers, json={
+                        'texto': 'Comprueba este código Python:\n' + bloque}).json()
+                    espacio = self.chat.post('/chat', headers=self.headers, json={
+                        'texto': 'Espacio de trabajo\n' + bloque}).json()
+                    self.assertEqual(directo['verificacion_codigo']['estado'], 'error_sintaxis')
+                    resultado = espacio['espacio'][0]
+                    self.assertEqual(resultado['herramienta'], 'python')
+                    self.assertEqual(resultado['verificacion_codigo'], directo['verificacion_codigo'])
+                    self.assertEqual(resultado['verificacion_codigo']['linea'], 2)
+                    self.assertFalse(resultado['verificacion_codigo']['ejecutado'])
             for etiqueta, estado in (('', 'compila'), ('javascript', 'sin_verificar')):
                 pedido = 'Valida mi código Python:\n~~~' + etiqueta + '\nraise RuntimeError()\n  ~~~~'
                 respuesta = self.chat.post('/chat', headers=self.headers, json={'texto': pedido}).json()

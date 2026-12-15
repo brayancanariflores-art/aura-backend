@@ -9,7 +9,7 @@ import uuid
 from contextlib import closing
 
 from igualdad_numerica import miembros_exactos
-from verificacion_codigo import comprobar_compilacion, leer_bloque_delimitado
+from verificacion_codigo import ETIQUETAS_PYTHON, comprobar_compilacion, leer_bloque_delimitado
 
 
 _SUSTITUTO_UNICODE = re.compile(r'[\ud800-\udfff]')
@@ -144,8 +144,9 @@ def leer_delimitado(texto, dialecto=None):
 
 def revisar_python(texto):
     resultado = comprobar_compilacion(texto)
-    return dict(tipo='codigo', fuente=texto, estado=resultado['verificacion_codigo']['estado'],
-                detalle=resultado['respuesta'])
+    evidencia = resultado['verificacion_codigo']
+    return dict(tipo='codigo', fuente=texto, estado=evidencia['estado'],
+                detalle=resultado['respuesta'], verificacion_codigo=evidencia)
 
 
 def presentar_formula(texto):
@@ -196,7 +197,7 @@ def revisar_dependencias(texto):
 HERRAMIENTAS = {'json': leer_json, 'csv': leer_delimitado, 'tsv': lambda texto: leer_delimitado(texto, 'excel-tab'),
                 'python': revisar_python, 'latex': presentar_formula,
                 'jsonl': leer_jsonl, 'markdown': leer_markdown, 'dependencias': revisar_dependencias}
-ALIAS = {'py': 'python', 'tex': 'latex', 'ndjson': 'jsonl', 'md': 'markdown'}
+ALIAS = {**dict.fromkeys(ETIQUETAS_PYTHON, 'python'), 'tex': 'latex', 'ndjson': 'jsonl', 'md': 'markdown'}
 
 
 def leer_criterios(texto):
