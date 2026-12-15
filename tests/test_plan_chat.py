@@ -711,6 +711,26 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(tabla['estado'], 'criterios_cumplidos')
             modelo.assert_not_called()
 
+    def test_tsv_respeta_columnas_y_detecta_filas_incompletas(self):
+        def revisar(ultima):
+            texto = ('Espacio de trabajo\n```tsv\nSerie\tZona, sector\tCantidad\n'
+                     'A\tNorte, interior\t2\n' + ultima +
+                     '\n```\n```criterios-tabla\n{"filas":2}\n```')
+            respuesta = self.chat.post('/chat', headers=self.headers, json={'texto': texto})
+            respuesta.raise_for_status()
+            return respuesta.json()['espacio'][0]
+
+        incompleta = revisar('B\tSur, exterior')
+        self.assertEqual(incompleta['estado'], 'requiere_revision')
+        self.assertIn('Fila de datos 2', incompleta['detalle'])
+        self.assertNotIn('filas', incompleta)
+        self.assertNotIn('lector_sugerido', incompleta)
+        completa = revisar('B\tSur, exterior\t')
+        self.assertEqual(completa['estado'], 'criterios_cumplidos')
+        self.assertEqual(completa['herramienta'], 'tsv')
+        self.assertEqual(completa['cabeceras'], ['Serie', 'Zona, sector', 'Cantidad'])
+        self.assertEqual(completa['filas'][1], ['B', 'Sur, exterior', ''])
+
     def test_criterios_de_tabla_por_chat_y_evidencia_guardada(self):
         carpeta = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))

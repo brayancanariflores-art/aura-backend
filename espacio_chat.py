@@ -14,8 +14,9 @@ from verificacion_codigo import comprobar_compilacion, leer_bloque_delimitado
 def tabla(cabeceras, filas):
     if not filas or not 1 <= len(cabeceras) <= 20 or len(filas) > 100:
         raise ValueError('Se admiten de 1 a 100 filas de datos y hasta 20 columnas.')
-    if any(len(fila) != len(cabeceras) for fila in filas):
-        raise ValueError('Las filas deben tener el mismo número de columnas.')
+    for numero, fila in enumerate(filas, 1):
+        if len(fila) != len(cabeceras):
+            raise ValueError(f'Fila de datos {numero}: se esperaban {len(cabeceras)} columnas y se leyeron {len(fila)}.')
     return dict(tipo='tabla', estado='estructura_comprobada', cabeceras=cabeceras, filas=filas,
                 detalle=f'{len(filas)} filas de datos y {len(cabeceras)} columnas.')
 
@@ -91,11 +92,12 @@ def leer_markdown(texto):
     return tabla(cabeceras, [celdas_markdown(linea) for linea in lineas[2:]])
 
 
-def leer_delimitado(texto):
-    try:
-        dialecto = csv.Sniffer().sniff(texto, delimiters=',;\t')
-    except csv.Error:
-        raise ValueError('No se encontró un separador uniforme entre columnas.') from None
+def leer_delimitado(texto, dialecto=None):
+    if dialecto is None:
+        try:
+            dialecto = csv.Sniffer().sniff(texto, delimiters=',;\t')
+        except csv.Error:
+            raise ValueError('No se encontró un separador uniforme entre columnas.') from None
     cabeceras, *filas = csv.reader(io.StringIO(texto), dialecto, strict=True)
     return tabla(cabeceras, filas)
 
@@ -142,9 +144,10 @@ def revisar_dependencias(texto):
                 detalle=detalle)
 
 
-HERRAMIENTAS = {'json': leer_json, 'csv': leer_delimitado, 'python': revisar_python, 'latex': presentar_formula,
+HERRAMIENTAS = {'json': leer_json, 'csv': leer_delimitado, 'tsv': lambda texto: leer_delimitado(texto, 'excel-tab'),
+                'python': revisar_python, 'latex': presentar_formula,
                 'jsonl': leer_jsonl, 'markdown': leer_markdown, 'dependencias': revisar_dependencias}
-ALIAS = {'tsv': 'csv', 'py': 'python', 'tex': 'latex', 'ndjson': 'jsonl', 'md': 'markdown'}
+ALIAS = {'py': 'python', 'tex': 'latex', 'ndjson': 'jsonl', 'md': 'markdown'}
 
 
 def leer_criterios(texto):
@@ -214,7 +217,7 @@ def parece_tabla_markdown(lineas):
 
 def lector_alternativo(formato, texto):
     formato = ALIAS.get(formato, formato)
-    if formato not in ('json', 'jsonl', 'csv', 'markdown'):
+    if formato not in ('json', 'jsonl', 'csv', 'tsv', 'markdown'):
         return None
     lineas = texto.strip().splitlines()
     if not lineas:
@@ -226,6 +229,8 @@ def lector_alternativo(formato, texto):
     elif lineas[0].startswith('{') and all(l.lstrip().startswith('{') for l in lineas if l.strip()):
         candidato = 'jsonl'
     elif len(lineas) > 1 and any(sep in lineas[0] and sep in lineas[1] for sep in (',', ';', '\t')):
+        if formato == 'tsv' and '\t' in lineas[0]:
+            return None
         candidato = 'csv'
     else:
         return None
