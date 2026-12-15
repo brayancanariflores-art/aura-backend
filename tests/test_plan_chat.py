@@ -85,6 +85,34 @@ class ChatPrivado(unittest.TestCase):
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
 
+    def test_chat_descarta_respuestas_truncadas(self):
+        from contextlib import nullcontext
+        mensaje = SimpleNamespace(content='Texto a medias', tool_calls=[])
+        limite = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason='length')])
+        class Flujo:
+            def __iter__(self):
+                yield SimpleNamespace(type='content.delta', delta=mensaje.content)
+            def get_final_completion(self):
+                return limite
+
+        for progresivo in (False, True):
+            with self.subTest(progresivo=progresivo), patch.object(
+                    self.aura.ai_client.chat.completions, 'stream', return_value=nullcontext(Flujo())), patch.object(
+                    self.aura.ai_client.chat.completions, 'create', return_value=limite), patch.object(
+                    self.aura, 'guardar_en_historial') as historial, patch.object(
+                    self.aura, 'guardar_memorias_automaticas') as memoria:
+                r = self.chat.post('/chat', headers=self.headers,
+                                   json={'texto': 'Explica el sonido de una campana', 'progresivo': progresivo})
+                if progresivo:
+                    eventos = [json.loads(linea) for linea in r.text.splitlines()]
+                    self.assertEqual(eventos[0], {'delta': mensaje.content})
+                    self.assertIn('error', eventos[-1])
+                    self.assertFalse(any('fin' in e or 'respuesta' in e for e in eventos))
+                else:
+                    self.assertEqual(r.status_code, 502)
+                historial.assert_not_called()
+                memoria.assert_not_called()
+
     def test_promedio_valida_toda_la_lista(self):
         mensaje = SimpleNamespace(tool_calls=[], content='El promedio es 15.')
         opcion = SimpleNamespace(message=mensaje, finish_reason='stop')
@@ -261,8 +289,8 @@ class ChatPrivado(unittest.TestCase):
         mensaje = SimpleNamespace(tool_calls=[SimpleNamespace(id=t['id'], function=SimpleNamespace(
             **t['function'])) for t in llamadas], model_dump=lambda **_: {
                 'role': 'assistant', 'tool_calls': llamadas})
-        respuestas = [SimpleNamespace(choices=[SimpleNamespace(message=m)]) for m in (
-            mensaje, SimpleNamespace(content='Se consultó el lote A.'))]
+        respuestas = [SimpleNamespace(choices=[SimpleNamespace(message=m, finish_reason=fin)]) for m, fin in (
+            (mensaje, 'tool_calls'), (SimpleNamespace(content='Se consultó el lote A.'), 'stop'))]
         with patch.object(self.aura.ai_client.chat.completions, 'create', side_effect=respuestas) as modelo, \
              patch.object(self.aura, 'web_search', return_value='Dato de muestra') as buscar, \
              patch.object(self.aura, 'guardar_memorias_automaticas'):
@@ -272,6 +300,13 @@ class ChatPrivado(unittest.TestCase):
             usados = [m['content'] for m in modelo.call_args.kwargs['messages'] if m['role'] == 'tool']
             self.assertEqual(usados[:2], ['Dato de muestra'] * 2)
             self.assertIn('pendiente', usados[4])
+
+            respuestas[1].choices[0].finish_reason = 'length'
+            modelo.side_effect = respuestas
+            with patch.object(self.aura, 'guardar_en_historial') as historial:
+                truncada = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
+                self.assertEqual(truncada.status_code, 502)
+                historial.assert_not_called()
 
     def test_plan_local_desde_primera_lectura_sin_evidencia(self):
         proyecto = 'Proyecto Centinela'
@@ -1038,7 +1073,7 @@ class ChatPrivado(unittest.TestCase):
 
     def test_intencion_documental_en_chat(self):
         mensaje = SimpleNamespace(content='Solución simulada del ejercicio.', tool_calls=[])
-        salida = SimpleNamespace(choices=[SimpleNamespace(message=mensaje)])
+        salida = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason='stop')])
         with TemporaryDirectory() as carpeta, patch.object(self.aura, 'DATA_DIR', carpeta), \
              patch.object(self.aura, 'buscar_documentos_locales', wraps=self.aura.buscar_documentos_locales) as buscar, \
              patch.object(self.aura.ai_client.chat.completions, 'create', return_value=salida) as modelo, \

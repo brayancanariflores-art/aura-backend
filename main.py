@@ -4041,6 +4041,23 @@ def capacidades_evolucion(_auth=Depends(autorizar)):
             'acciones_permitidas_tras_aprobacion': ['crear_tarea'],
             'auto_despliegue': False, 'auto_modificacion_de_codigo': False}
 
+class RespuestaModeloIncompleta(ValueError):
+    pass
+
+
+def mensaje_de_chat_completo(completion, *, permite_herramientas=False):
+    opcion = next(iter(completion.choices), None)
+    motivo = getattr(opcion, "finish_reason", None)
+    mensaje = getattr(opcion, "message", None)
+    llamadas = getattr(mensaje, "tool_calls", None)
+    if permite_herramientas and motivo == "tool_calls" and llamadas:
+        return mensaje
+    contenido = getattr(mensaje, "content", None)
+    if motivo == "stop" and not llamadas and isinstance(contenido, str) and contenido.strip():
+        return mensaje
+    raise RespuestaModeloIncompleta("El modelo no completó la respuesta.")
+
+
 def generar_flujo_chat(opciones, finalizar_turno, pregunta):
     def linea(evento):
         return json.dumps(evento, ensure_ascii=False) + "\n"
@@ -4050,15 +4067,15 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta):
             for evento in flujo:
                 if evento.type == "content.delta" and evento.delta:
                     yield linea({"delta": evento.delta})
-            choice = flujo.get_final_completion().choices[0]
-            if not choice.finish_reason:
-                raise ValueError("El modelo no confirmó el final de la respuesta")
-        resultado = finalizar_turno(choice.message)
+            mensaje = mensaje_de_chat_completo(flujo.get_final_completion(), permite_herramientas=True)
+        resultado = finalizar_turno(mensaje)
         try:
             yield linea(resultado)
         finally:
             guardar_memorias_automaticas(pregunta)
         yield linea({"fin": True})
+    except RespuestaModeloIncompleta as exc:
+        yield linea({"error": str(exc)})
     except Exception:
         logger.exception("No se pudo completar el flujo del chat")
         yield linea({"error": "Se interrumpió la respuesta de AURA."})
@@ -4498,7 +4515,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                         "content": result,
                     })
                 second_response = ai_client.chat.completions.create(model=MODEL, messages=messages)
-                assistant_reply = second_response.choices[0].message.content
+                assistant_reply = mensaje_de_chat_completo(second_response).content
             else:
                 assistant_reply = response_message.content
 
@@ -4526,10 +4543,12 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
             )
         response = ai_client.chat.completions.create(**opciones)
-        resultado = finalizar_turno(response.choices[0].message)
+        resultado = finalizar_turno(mensaje_de_chat_completo(response, permite_herramientas=True))
         guardar_memorias_automaticas(pregunta)
         return resultado
 
+    except RespuestaModeloIncompleta as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except AuthenticationError:
         logger.exception("Error de autenticacion con OpenAI")
         raise HTTPException(status_code=502, detail="Error de autenticacion con OpenAI")
