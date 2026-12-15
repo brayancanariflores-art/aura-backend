@@ -500,6 +500,31 @@ class ChatPrivado(unittest.TestCase):
             espacio_chat.recuperar_espacios(ruta)
         self.assertNotIn('recuperacion_automatica', enviar('Estado del espacio de trabajo').json()['revision_espacio'])
 
+    def test_reintento_pendiente_exige_revision_vigente(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+
+        def enviar(envio, texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela', 'espacio_envio': envio})
+
+        primero, pendiente, ultimo = (str(uuid.uuid4()) for _ in range(3))
+        completo = 'Espacio de trabajo\n```latex\n1+1=2\n```'
+        dos_bloques = completo + '\n```python\nx = 3\n```'
+        original = enviar(primero, completo).json()
+        def interrumpir(_):
+            raise InterruptedError()
+
+        with patch.dict(espacio_chat.HERRAMIENTAS, python=interrumpir):
+            with self.assertRaises(InterruptedError):
+                enviar(pendiente, dos_bloques)
+        enviar(ultimo, completo).raise_for_status()
+        with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as lector:
+            self.assertEqual(enviar(pendiente, dos_bloques).status_code, 409)
+            self.assertEqual(enviar(primero, completo).json(), original)
+            lector.assert_not_called()
+
     def test_recuperacion_se_detiene_si_falta_evidencia(self):
         import espacio_chat
         carpeta = self.enterContext(TemporaryDirectory())

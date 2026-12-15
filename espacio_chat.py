@@ -829,17 +829,19 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                 # Los lectores concurrentes pueden consultar, pero solo un trabajador
                 # verifica el siguiente bloque. Las herramientas aquí son locales y acotadas.
                 db.execute('BEGIN IMMEDIATE')
-                if origen and db.execute('SELECT max(rowid) FROM revisiones WHERE proyecto=? AND mision=?',
-                                         (proyecto, mision)).fetchone()[0] != revision:
-                    raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
                 resultados = json.loads(db.execute('SELECT resultados FROM revisiones WHERE rowid=?',
                                                     (revision,)).fetchone()[0])
-                if len(resultados) == len(plan):
+                terminada = len(resultados) == len(plan)
+                # Un reenvío puede consultar su recibo histórico. Solo la revisión vigente
+                # puede continuar trabajando o responder a una orden de reanudación.
+                if origen or not terminada:
+                    vigente = db.execute('SELECT max(rowid) FROM revisiones WHERE proyecto=? AND mision=?',
+                                         (proyecto, mision)).fetchone()[0]
+                    if revision != vigente:
+                        raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
+                if terminada:
                     return respuesta_revision(resultados, str(envio), mision, plan)
                 if (automatica or reenvio) and resultados and resultados[-1]['estado'] == 'sin_verificar':
-                    if db.execute('SELECT max(rowid) FROM revisiones WHERE proyecto=? AND mision=?',
-                                  (proyecto, mision)).fetchone()[0] != revision:
-                        raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
                     db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
                                (proyecto, mision, envio))
                     siguiente = len(resultados) + 1
