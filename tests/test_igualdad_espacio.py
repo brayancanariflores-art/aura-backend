@@ -22,8 +22,18 @@ class IgualdadEnEspacio(unittest.TestCase):
                 self.assertIn(valores[0], r['detalle'])
                 self.assertIn(valores[1], r['detalle'])
 
+    def test_division_por_cero_en_igualdades_completas(self):
+        for formula in ('1/0=1', r'1=\frac{2}{3-3}', '0*(1/0)=0', '-(1/0)+1=2', '1/0=2/0'):
+            with self.subTest(formula=formula):
+                r = self.resultado(formula)
+                self.assertEqual(r['estado'], 'requiere_revision')
+                self.assertEqual(r['motivo'], 'division_por_cero')
+                self.assertIn('división por cero', r['detalle'])
+                self.assertNotIn('izquierda', r)
+                self.assertNotIn('derecha', r)
+
     def test_no_acredita_igualdades_fuera_de_alcance(self):
-        for formula in ('x=x', '1/0=1', '1=1=1', '2(3)=6', '1 2=12', '2**64=1',
+        for formula in ('x=x', '1/0=x', '1=1/0 trailing', '1=1=1', '2(3)=6', '1 2=12', '2**64=1',
                         r'\frac{1}{2=0.5', '1+' * 60 + '1=61', '9'*100 + '=1'):
             with self.subTest(formula=formula):
                 self.assertEqual(self.resultado(formula)['estado'], 'presentada')

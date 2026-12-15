@@ -178,6 +178,9 @@ def presentar_formula(texto):
         return dict(tipo='formula', fuente=texto, estado='presentada',
                     detalle='Fórmula presentada. Su validez matemática queda por comprobar.')
     izquierda, derecha = miembros
+    if izquierda is None or derecha is None:
+        return dict(tipo='formula', fuente=texto, estado='requiere_revision', motivo='division_por_cero',
+                    detalle='Hay una división por cero. Revisa el denominador y vuelve a comprobar la igualdad.')
     coincide = izquierda == derecha
     veredicto = 'Igualdad numérica comprobada.' if coincide else 'Los miembros de la igualdad difieren.'
     return dict(tipo='formula', fuente=texto, estado='igualdad_comprobada' if coincide else 'requiere_revision',
@@ -598,6 +601,8 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
                     corregir.append(indice + 1)
                 detalle = descripciones.get((r['tipo'], r['estado']),
                     'Sin comprobación concluyente. Revisa el diagnóstico del bloque.')
+                if r['tipo'] == 'formula' and r.get('motivo') == 'division_por_cero':
+                    detalle = 'La igualdad contiene una división por cero.'
                 if r['tipo'] == 'tabla' and r['estado'] in ('criterios_cumplidos', 'criterios_incumplidos'):
                     # Solo etiquetas fijas llegan al plan del proyecto, nunca nombres ni celdas.
                     etiquetas = {'columnas': 'Columnas obligatorias', 'filas': 'Cantidad de filas'}
