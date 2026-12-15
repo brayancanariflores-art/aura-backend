@@ -230,6 +230,31 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(evidencia['estado'], 'compila')
         self.assertFalse(evidencia['ejecutado'])
 
+    def test_reparacion_descartada_conserva_codigo_y_diagnostico(self):
+        fuente = 'def f()\n    pass'
+        candidata = 'def f():\n    x ='
+        for codigo, fin, estado in ((candidata, 'stop', 'error_sintaxis'),
+                                    (candidata, 'length', 'sin_verificar'),
+                                    (fuente + '\n', 'stop', 'sin_cambios')):
+            with self.subTest(fin=fin, estado=estado):
+                mensaje = SimpleNamespace(refusal=None, content=json.dumps({'codigo': codigo}))
+                opcion = SimpleNamespace(message=mensaje, finish_reason=fin)
+                with patch.object(self.aura.ai_client.chat.completions, 'create',
+                                  return_value=SimpleNamespace(choices=[opcion])) as modelo:
+                    dato = self.chat.post('/chat', headers=self.headers, json={
+                        'texto': 'Repara este módulo Python\n```python\n' + fuente + '\n```'}).json()
+                modelo.assert_called_once()
+                evidencia = dato['verificacion_codigo']
+                self.assertEqual((evidencia['estado'], evidencia['linea']), ('error_sintaxis', 1))
+                self.assertFalse(evidencia['ejecutado'])
+                intento = evidencia['reparacion_adaptativa']
+                self.assertEqual(intento['estado'], estado)
+                self.assertIn(fuente, dato['respuesta'])
+                self.assertNotIn(candidata, dato['respuesta'])
+                if estado == 'error_sintaxis':
+                    self.assertEqual(intento['error_candidata']['linea'], 2)
+                    self.assertIn('línea 2', dato['respuesta'])
+
     def test_codigo_generado_recupera_dos_puntos(self):
         pedido = 'Escribe un módulo Python y comprueba su sintaxis.'
         for cuerpo, recuperado in [('    return x', True), ('    return x +', False)]:

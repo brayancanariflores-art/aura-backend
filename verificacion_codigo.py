@@ -114,6 +114,11 @@ def reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado):
     if error.get("estado") != "error_sintaxis":
         return fuente, resultado
     diagnostico = {k: error.get(k) for k in ("linea", "columna", "detalle")}
+    def conservar(mensaje, estado="sin_verificar", **evidencia):
+        error["reparacion_adaptativa"] = {"estado": estado, "diagnostico_original": diagnostico, **evidencia}
+        resultado["respuesta"] = mensaje + " Conservo el módulo original. " + resultado["respuesta"]
+        return fuente, resultado
+
     try:
         revision = cliente.chat.completions.create(
             model=modelo,
@@ -127,16 +132,24 @@ def reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado):
             response_format={"type": "json_object"})
         opcion = revision.choices[0] if revision.choices else None
         if not opcion or opcion.finish_reason != "stop" or opcion.message.refusal:
-            return fuente, resultado
+            return conservar("La reparación no produjo una propuesta completa.")
         objeto = json.loads(opcion.message.content or "")
         candidata = objeto.get("codigo") if isinstance(objeto, dict) else None
-        if not isinstance(candidata, str) or not candidata.strip() or len(candidata) > 64000 or candidata == fuente:
-            return fuente, resultado
+        if not isinstance(candidata, str) or not candidata.strip() or len(candidata) > 64000:
+            return conservar("La propuesta no contiene un módulo válido para comprobar.")
+        if candidata == fuente:
+            return conservar("La propuesta repite el código original.", "sin_cambios")
         verificada = comprobar_compilacion(candidata)
     except Exception:
-        return fuente, resultado
-    if verificada["verificacion_codigo"].get("estado") != "compila":
-        return fuente, resultado
+        return conservar("No se pudo obtener y verificar una reparación.")
+    comprobacion = verificada["verificacion_codigo"]
+    if comprobacion["estado"] == "error_sintaxis":
+        detalle = {k: comprobacion.get(k) for k in ("linea", "columna", "detalle")}
+        lugar = f" en la línea {detalle['linea']}" if detalle["linea"] else ""
+        return conservar(f"La propuesta contiene un error de sintaxis{lugar}: {detalle['detalle']}.",
+                         "error_sintaxis", error_candidata=detalle)
+    if comprobacion["estado"] != "compila":
+        return conservar("El compilador no pudo verificar la propuesta.")
     verificada["verificacion_codigo"]["reparacion_adaptativa"] = {
         "estado": "compila", "diagnostico_original": diagnostico}
     verificada["respuesta"] = "Reparación adaptativa guiada por el compilador. " + verificada["respuesta"]
