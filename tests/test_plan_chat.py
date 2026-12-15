@@ -964,6 +964,18 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(tabla['estado'], 'criterios_cumplidos')
         self.assertEqual(tabla['herramienta'], 'json')
         self.assertIn('Cantidad de filas: cumple', enviar('Estado del espacio de trabajo').json()['respuesta'])
+        for formato, datos, lector in [('csv', '"Serie",Zona\nA,N\nB,S', 'csv'),
+                                       ('', '[{"Serie":"A","Zona":"N"},{"Serie":"B","Zona":"S"}]', 'json')]:
+            with self.subTest(formato=lector):
+                datos = datos.replace('A', 'A\ufeffZ')
+                texto = f'Espacio de trabajo\n```{formato}\n\ufeff{datos}\n```'
+                tabla = enviar(texto + reglas).json()['espacio'][0]
+                self.assertEqual(tabla['estado'], 'criterios_cumplidos')
+                self.assertEqual(tabla['herramienta'], lector)
+                self.assertEqual(tabla['filas'][0][0], 'A\ufeffZ')
+                estado = enviar('Estado del espacio de trabajo').json()['respuesta']
+                self.assertIn('Columnas obligatorias: cumple', estado)
+                self.assertIn('Cantidad de filas: cumple', estado)
         modelo.assert_not_called()
 
     def test_continuo_exige_evidencia_del_bloque_autorizado(self):

@@ -223,6 +223,7 @@ def revisar_dependencias(texto):
 HERRAMIENTAS = {'json': leer_json, 'csv': leer_delimitado, 'tsv': lambda texto: leer_delimitado(texto, 'excel-tab'),
                 'python': revisar_python, 'latex': presentar_formula,
                 'jsonl': leer_jsonl, 'markdown': leer_markdown, 'dependencias': revisar_dependencias}
+LECTORES_TABLA = {'json', 'jsonl', 'csv', 'tsv', 'markdown'}
 ALIAS = {**dict.fromkeys(ETIQUETAS_PYTHON, 'python'), 'tex': 'latex', 'ndjson': 'jsonl', 'md': 'markdown'}
 
 
@@ -294,9 +295,9 @@ def parece_tabla_markdown(lineas):
 
 def lector_alternativo(formato, texto):
     formato = ALIAS.get(formato, formato)
-    if formato not in ('json', 'jsonl', 'csv', 'tsv', 'markdown'):
+    if formato not in LECTORES_TABLA:
         return None
-    lineas = texto.strip().splitlines()
+    lineas = texto.removeprefix('\ufeff').strip().splitlines()
     if not lineas:
         return None
     if parece_tabla_markdown(lineas):
@@ -316,6 +317,8 @@ def lector_alternativo(formato, texto):
 
 def revisar_bloque(formato, texto, criterios=None):
     formato = ALIAS.get(formato, formato)
+    if not formato or formato in LECTORES_TABLA:
+        texto = texto.removeprefix('\ufeff')
     lineas = texto.strip().splitlines()
     nombre = formato or ('markdown' if parece_tabla_markdown(lineas) else 'json')
     intentos = []
