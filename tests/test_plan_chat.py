@@ -711,6 +711,29 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(tabla['estado'], 'criterios_cumplidos')
             modelo.assert_not_called()
 
+    def test_espacio_diagnostica_unicode_incompleto_y_conserva_pares_validos(self):
+        from espacio_chat import leer_criterios
+
+        for formato, fuente, lugar in (
+                ('json', r'[{"\ud800":"A"}]', 'cabecera'),
+                ('jsonl', r'{"zona":"N"}' + '\n' + r'{"zona":{"valor":"\udfff"}}', 'fila de datos 2')):
+            with self.subTest(formato=formato):
+                r = self.chat.post('/chat', headers=self.headers, json={
+                    'texto': f'Espacio de trabajo\n```{formato}\n{fuente}\n```'})
+                r.raise_for_status()
+                bloque = r.json()['espacio'][0]
+                self.assertEqual(bloque['estado'], 'requiere_revision')
+                self.assertIn(lugar, bloque['detalle'].lower())
+                self.assertNotIn('filas', bloque)
+        with self.assertRaisesRegex(ValueError, 'Unicode'):
+            leer_criterios(r'{"columnas":["\ud800"]}')
+
+        fuente = r'[{"zona":"\ud83d\udce6"}]'
+        r = self.chat.post('/chat', headers=self.headers, json={
+            'texto': 'Espacio de trabajo\n```json\n' + fuente + '\n```'})
+        r.raise_for_status()
+        self.assertEqual(r.json()['espacio'][0]['filas'], [['📦']])
+
     def test_tablas_json_conservan_precision_y_rechazan_constantes_invalidas(self):
         def revisar(formato, registro):
             contenido = '[' + registro + ']' if formato == 'json' else registro

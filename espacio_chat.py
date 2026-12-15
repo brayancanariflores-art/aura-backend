@@ -11,12 +11,23 @@ from contextlib import closing
 from verificacion_codigo import comprobar_compilacion, leer_bloque_delimitado
 
 
+_SUSTITUTO_UNICODE = re.compile(r'[\ud800-\udfff]')
+
+
+def validar_textos(valores, ubicacion):
+    for columna, valor in enumerate(valores, 1):
+        if _SUSTITUTO_UNICODE.search(valor):
+            raise ValueError(f'{ubicacion}, columna {columna}: hay un carácter Unicode incompleto.')
+
+
 def tabla(cabeceras, filas):
     if not filas or not 1 <= len(cabeceras) <= 20 or len(filas) > 100:
         raise ValueError('Se admiten de 1 a 100 filas de datos y hasta 20 columnas.')
+    validar_textos(cabeceras, 'Cabecera')
     for numero, fila in enumerate(filas, 1):
         if len(fila) != len(cabeceras):
             raise ValueError(f'Fila de datos {numero}: se esperaban {len(cabeceras)} columnas y se leyeron {len(fila)}.')
+        validar_textos(fila, f'Fila de datos {numero}')
     return dict(tipo='tabla', estado='estructura_comprobada', cabeceras=cabeceras, filas=filas,
                 detalle=f'{len(filas)} filas de datos y {len(cabeceras)} columnas.')
 
@@ -191,6 +202,7 @@ def leer_criterios(texto):
                 or any(not isinstance(n, str) or not n.strip() for n in nombres)
                 or len(set(nombres)) != len(nombres)):
             raise ValueError('Indica entre 1 y 20 nombres de columna distintos y no vacíos.')
+        validar_textos(nombres, 'Criterios de tabla')
     if 'filas' in reglas and (type(reglas['filas']) is not int or not 1 <= reglas['filas'] <= 100):
         raise ValueError('El número esperado de filas debe ser un entero entre 1 y 100.')
     return reglas
