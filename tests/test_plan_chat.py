@@ -282,6 +282,16 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(incompleto['verificacion_codigo']['estado'], 'sin_verificar')
             modelo.assert_not_called()
 
+    def test_busqueda_interrumpida_no_avala_un_resumen(self):
+        cita = SimpleNamespace(url='https://example.org/muestra', title='Muestra')
+        parcial = SimpleNamespace(status='incomplete', output_text='Conclusión sin terminar',
+                                  output=[SimpleNamespace(content=[SimpleNamespace(annotations=[cita])])])
+        with patch.object(self.aura.ai_client.responses, 'create', return_value=parcial):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': 'Busca noticias sobre el lote ficticio'})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('no se completó', r.json()['respuesta'])
+        self.assertNotIn('Conclusión sin terminar', r.json()['respuesta'])
+
     def test_plan_de_busquedas_comparte_evidencia_y_limita_ejecuciones(self):
         llamadas = [dict(id=str(i), type='function', function=dict(
             name='web_search', arguments=json.dumps({'query': q})))
@@ -292,7 +302,8 @@ class ChatPrivado(unittest.TestCase):
         respuestas = [SimpleNamespace(choices=[SimpleNamespace(message=m, finish_reason=fin)]) for m, fin in (
             (mensaje, 'tool_calls'), (SimpleNamespace(content='Se consultó el lote A.'), 'stop'))]
         with patch.object(self.aura.ai_client.chat.completions, 'create', side_effect=respuestas) as modelo, \
-             patch.object(self.aura, 'web_search', return_value='Dato de muestra') as buscar, \
+             patch.object(self.aura, 'web_search', return_value='Dato de muestra' + self.aura.SECCION +
+                          '- Muestra: https://example.org/lote') as buscar, \
              patch.object(self.aura, 'guardar_memorias_automaticas'):
             salida = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
             self.assertEqual(salida.status_code, 200)
@@ -307,6 +318,14 @@ class ChatPrivado(unittest.TestCase):
                 truncada = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
                 self.assertEqual(truncada.status_code, 502)
                 historial.assert_not_called()
+
+            buscar.return_value = 'No pude obtener fuentes verificables.'
+            modelo.reset_mock()
+            modelo.side_effect = [respuestas[0]]
+            sin_fuentes = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
+            self.assertEqual(sin_fuentes.status_code, 200)
+            self.assertIn('fuentes verificables', sin_fuentes.json()['respuesta'])
+            self.assertEqual(modelo.call_count, 1)
 
     def test_plan_local_desde_primera_lectura_sin_evidencia(self):
         proyecto = 'Proyecto Centinela'
