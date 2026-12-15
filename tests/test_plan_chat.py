@@ -834,6 +834,28 @@ class ChatPrivado(unittest.TestCase):
                     if formato == 'jsonl':
                         self.assertIn('línea 1', fallo['detalle'])
 
+    def test_corrige_fila_csv_cuando_falla_la_deteccion_del_separador(self):
+        def enviar(texto, **campos):
+            respuesta = self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela', **campos})
+            respuesta.raise_for_status()
+            return respuesta.json()
+
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            for separador in (',', ';'):
+                with self.subTest(separador=separador):
+                    fuente = ('Serie|Valor\nA|1\nB|2|3').replace('|', separador)
+                    revision = enviar(f'Espacio de trabajo\n```csv\n{fuente}\n```',
+                                      espacio_envio=str(uuid.uuid4()))
+                    bloque = revision['espacio'][0]
+                    self.assertEqual(bloque['estado'], 'requiere_revision')
+                    self.assertIn('Fila de datos 2: se esperaban 2 columnas y se leyeron 3', bloque['detalle'])
+                    self.assertNotIn('filas', bloque)
+                    recibo = revision['revision_espacio']['id']
+                    corregida = enviar(f'Corregir bloque 1 de {recibo}\n' + fuente.rsplit(separador, 1)[0])
+                    self.assertEqual(corregida['espacio'][0]['filas'], [['A', '1'], ['B', '2']])
+            modelo.assert_not_called()
+
     def test_tsv_respeta_columnas_y_detecta_filas_incompletas(self):
         def revisar(ultima):
             texto = ('Espacio de trabajo\n```tsv\nSerie\tZona, sector\tCantidad\n'

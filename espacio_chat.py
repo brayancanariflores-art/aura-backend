@@ -132,13 +132,36 @@ def leer_markdown(texto):
     return tabla(cabeceras, [celdas_markdown(linea) for linea in lineas[2:]])
 
 
+def separador_de_cabecera(texto):
+    candidatos = []
+    for separador in ',;\t':
+        lector = csv.reader(io.StringIO(texto, newline=''), delimiter=separador, strict=True)
+        try:
+            cabecera = next(lector, [])
+        except csv.Error:
+            continue
+        if len(cabecera) > 1:
+            candidatos.append(separador)
+    if len(candidatos) != 1:
+        raise ValueError('No se encontró un separador uniforme entre columnas.')
+    return candidatos[0]
+
+
 def leer_delimitado(texto, dialecto=None):
+    opciones = {}
     if dialecto is None:
         try:
             dialecto = csv.Sniffer().sniff(texto, delimiters=',;\t')
         except csv.Error:
-            raise ValueError('No se encontró un separador uniforme entre columnas.') from None
-    cabeceras, *filas = csv.reader(io.StringIO(texto), dialecto, strict=True)
+            # Una fila irregular puede impedir la detección aunque la cabecera sea inequívoca.
+            dialecto = 'excel'
+            opciones['delimiter'] = separador_de_cabecera(texto)
+    lector = csv.reader(io.StringIO(texto, newline=''), dialecto, strict=True, **opciones)
+    try:
+        cabeceras = next(lector, [])
+        filas = list(lector)
+    except csv.Error:
+        raise ValueError(f'Revisa las comillas y los campos del registro que termina en la línea {lector.line_num}.') from None
     return tabla(cabeceras, filas)
 
 
