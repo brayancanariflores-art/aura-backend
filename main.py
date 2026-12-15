@@ -82,7 +82,7 @@ from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuest
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
 from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
-from fuentes_chat import SECCION, pedido_fuentes, sin_citas
+from fuentes_chat import SECCION, pedido_fuentes, pide_omitir_busqueda, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
 app.include_router(voice_routes(autorizar, lambda: ai_client))
@@ -4069,7 +4069,8 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta):
             for evento in flujo:
                 if evento.type == "content.delta" and evento.delta:
                     yield linea({"delta": evento.delta})
-            mensaje = mensaje_de_chat_completo(flujo.get_final_completion(), permite_herramientas=True)
+            mensaje = mensaje_de_chat_completo(
+                flujo.get_final_completion(), permite_herramientas=bool(opciones.get("tools")))
         resultado = finalizar_turno(mensaje)
         try:
             yield linea(resultado)
@@ -4367,7 +4368,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 guardar_en_historial("user", pregunta)
                 guardar_en_historial("assistant", resultado["respuesta"])
                 return resultado
-        if requiere_web or mostrar_fuentes:
+        permite_busqueda = not pide_omitir_busqueda(pregunta)
+        if permite_busqueda and (requiere_web or mostrar_fuentes):
             respuesta_web = web_search(pregunta, ahora)
             guardar_en_historial("user", pregunta)
             guardar_en_historial("assistant", respuesta_web)
@@ -4381,6 +4383,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             guardar_en_historial("assistant", respuesta)
             return {"respuesta": respuesta, "estado_contexto": "requiere_aclaracion"}
 
+        instruccion_web = (
+            "Para noticias, información de hoy o enlaces actuales utiliza web_search."
+            if permite_busqueda else
+            "El usuario pidió omitir la búsqueda web. Señala los datos actuales que no puedas verificar."
+        )
         messages = [
             {
                 "role": "system",
@@ -4423,8 +4430,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     "El servidor selecciona y guarda automaticamente hechos duraderos no sensibles. "
                     "No preguntes si quieres recordar datos: el servidor lo gestiona. "
                     "No afirmes que una memoria se actualizo sin confirmacion del servidor. "
-                    "Para noticias, información de hoy o enlaces actuales utiliza web_search; "
-                    "nunca inventes resultados ni afirmes haber navegado si no se usó la herramienta. "
+                    f"{instruccion_web} Nunca inventes resultados ni afirmes haber navegado si no se usó la herramienta. "
                     "Responde directamente. Omite citas, enlaces y avisos sobre las fuentes salvo petición explícita."
                 ),
             }
@@ -4540,7 +4546,9 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             guardar_en_historial("assistant", registro)
             return {"respuesta": assistant_reply}
 
-        opciones = dict(model=MODEL, messages=messages, tools=TOOLS, tool_choice="auto")
+        opciones = dict(model=MODEL, messages=messages)
+        if permite_busqueda:
+            opciones.update(tools=TOOLS, tool_choice="auto")
         if peticion.progresivo:
             return StreamingResponse(
                 generar_flujo_chat(opciones, finalizar_turno, pregunta),
@@ -4548,7 +4556,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
             )
         response = ai_client.chat.completions.create(**opciones)
-        resultado = finalizar_turno(mensaje_de_chat_completo(response, permite_herramientas=True))
+        resultado = finalizar_turno(mensaje_de_chat_completo(response, permite_herramientas=permite_busqueda))
         guardar_memorias_automaticas(pregunta)
         return resultado
 

@@ -10,6 +10,19 @@ _URL = r"(?:https?://|www\.)[^\s<>()\[\]]+(?:\([^\s()]*\)[^\s<>()\[\]]*)*"
 _MARCA = re.compile(r"\[([^\]\n]*)\]\s*\(\s*(" + _URL + r")\s*\)", re.I)
 
 
+_MEDIO_WEB = r"(?:internet|(?:la )?(?:web|red)|en l[ií]nea|fuentes (?:web|externas))"
+_SIN_BUSQUEDA = re.compile(
+    r"\b(?:no (?:busques|consultes|navegues|uses|utilices)|"
+    r"sin (?:buscar|consultar|navegar|usar|utilizar)) (?:nada |informaci[oó]n )?(?:en |por )?" + _MEDIO_WEB + r"\b"
+    r"|(?:^|[.,;:!?]\s*|\b(?:responde|contesta|expl[ií]calo|hazlo) )sin internet\b",
+    re.I,
+)
+
+
+def pide_omitir_busqueda(pregunta):
+    return bool(_SIN_BUSQUEDA.search(" ".join(pregunta.split())))
+
+
 def pedido_fuentes(pregunta):
     """Devuelve si pide enlaces y si se refiere solo a la respuesta anterior."""
     texto = unicodedata.normalize("NFKD", pregunta.casefold())

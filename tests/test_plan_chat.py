@@ -282,6 +282,37 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(incompleto['verificacion_codigo']['estado'], 'sin_verificar')
             modelo.assert_not_called()
 
+    def test_chat_respeta_pedido_sin_busqueda_web(self):
+        mensaje = SimpleNamespace(content='Explicación de prueba.', tool_calls=[])
+        cierre = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason='stop')])
+        with patch.object(self.aura, 'web_search', return_value='Búsqueda de prueba') as buscar, patch.object(
+                self.aura.ai_client.chat.completions, 'create', return_value=cierre) as modelo, patch.object(
+                self.aura, 'guardar_memorias_automaticas'):
+            for pedido in ('Sin internet, explica qué significa actualidad.',
+                           'Explica cómo se forman las noticias sin consultar la web.',
+                           'No busques en línea. Resume este texto.',
+                           'Resume esto sin buscar nada por internet.'):
+                r = self.chat.post('/chat', headers=self.headers, json={'texto': pedido})
+                self.assertEqual(r.json()['respuesta'], mensaje.content)
+                self.assertNotIn('tools', modelo.call_args.kwargs)
+            buscar.assert_not_called()
+            modelo.return_value = SimpleNamespace(choices=[SimpleNamespace(
+                finish_reason='tool_calls', message=SimpleNamespace(tool_calls=[object()]))])
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': 'Responde sin internet.'})
+            self.assertEqual(r.status_code, 502)
+            buscar.assert_not_called()
+            with patch.object(self.aura.ai_client.chat.completions, 'stream') as stream:
+                flujo = stream.return_value.__enter__.return_value
+                flujo.get_final_completion.return_value = modelo.return_value
+                r = self.chat.post('/chat', headers=self.headers,
+                                   json={'texto': 'Responde sin internet.', 'progresivo': True})
+                self.assertIn('error', json.loads(r.text.strip()))
+                self.assertNotIn('tools', stream.call_args.kwargs)
+                buscar.assert_not_called()
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': 'Busca noticias sobre pueblos sin internet.'})
+            self.assertEqual(r.json()['respuesta'], 'Búsqueda de prueba')
+            buscar.assert_called_once()
+
     def test_busqueda_interrumpida_no_avala_un_resumen(self):
         cita = SimpleNamespace(url='https://example.org/muestra', title='Muestra')
         parcial = SimpleNamespace(status='incomplete', output_text='Conclusión sin terminar',
