@@ -4129,15 +4129,17 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     pregunta = peticion.texto.strip()
     if not pregunta:
         raise HTTPException(status_code=422, detail="El campo texto no puede estar vacio")
-    cabecera, salto, cuerpo = pregunta.partition("\n")
+    entrada_espacio = peticion.texto.lstrip()
+    cabecera, salto, cuerpo = entrada_espacio.partition("\n")
     orden = re.fullmatch(r"(Retomar espacio de trabajo|Estado del espacio de trabajo|Plan revisado del espacio de trabajo|Espacio de trabajo) de (.{2,100})",
-                         cabecera, re.IGNORECASE)
+                         cabecera.rstrip(), re.IGNORECASE)
     nombre = peticion.espacio_proyecto
     if orden:
         if nombre and normalizar_recuerdo(nombre) != normalizar_recuerdo(orden[2]):
             raise HTTPException(422, "Los proyectos indicados son distintos")
         nombre = orden[2]
-        pregunta = orden[1] + salto + cuerpo
+        entrada_espacio = orden[1] + salto + cuerpo
+        pregunta = entrada_espacio.rstrip()
     consulta_actual = re.fullmatch(r'¿?sigue bloquead[oa](?: (?:el |la )?([^?\n]{2,100}))?\??', pregunta, re.I)
     if consulta_actual and not (peticion.espacio_mision or peticion.espacio_envio or peticion.espacio_recuperacion):
         indicado = consulta_actual[1]
@@ -4204,7 +4206,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     correccion += (listar_tareas(proyecto, None) if ids else (), sorted(ids))
                 except sqlite3.Error:
                     correccion += (None, ())
-        plan = None if retomar or correccion else plan_espacio(pregunta)
+        plan = None if retomar or correccion else plan_espacio(entrada_espacio)
         if not retomar and not correccion and not isinstance(plan, list):
             raise HTTPException(422, (plan or {}).get('respuesta', 'Indica los bloques que quieres revisar'))
         try:
@@ -4218,7 +4220,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         except DiagramaInvalido as error:
             raise HTTPException(422, str(error)) from error
         return {**resultado, 'espacio_proyecto': proyecto}
-    espacio = resolver_espacio(pregunta)
+    espacio = resolver_espacio(entrada_espacio)
     if espacio is not None:
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", espacio["respuesta"])

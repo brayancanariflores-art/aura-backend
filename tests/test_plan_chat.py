@@ -986,6 +986,25 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(completa['cabeceras'], ['Serie', 'Zona, sector', 'Cantidad'])
         self.assertEqual(completa['filas'][1], ['B', 'Sur, exterior', ''])
 
+    def test_tabla_pegada_en_chat_conserva_celdas_al_retomar(self):
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        fuente = 'Serie\tValor\nA\t1\nB\t'
+        proyecto = 'Proyecto Centinela'
+        for cabecera, campos in [('Espacio de trabajo', {}), ('Espacio de trabajo', {'espacio_proyecto': proyecto}),
+                                 ('Espacio de trabajo de ' + proyecto, {})]:
+            with self.subTest(cabecera=cabecera, campos=campos):
+                pedido = {'texto': cabecera + '\n' + fuente, **campos}
+                if campos or cabecera.endswith(proyecto):
+                    pedido['espacio_envio'] = str(uuid.uuid4())
+                def enviar(datos):
+                    return self.chat.post('/chat', headers=self.headers, json=datos)
+                inicial = enviar(pedido).json()
+                self.assertEqual(inicial['espacio'][0].get('filas'), [['A', '1'], ['B', '']])
+                if 'espacio_envio' in pedido:
+                    retomada = enviar({'texto': 'Retomar espacio de trabajo de ' + proyecto})
+                    self.assertEqual(retomada.json(), inicial)
+                    self.assertEqual(enviar({**pedido, 'texto': pedido['texto'].rstrip()}).status_code, 409)
+
     def test_corregir_tsv_conserva_la_ultima_celda_vacia(self):
         def enviar(texto):
             respuesta = self.chat.post('/chat', headers=self.headers, json={

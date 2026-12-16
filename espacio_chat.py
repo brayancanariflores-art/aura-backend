@@ -376,9 +376,9 @@ def plan_espacio(pregunta):
         r'(?:bloques|datos|fragmentos)', orden)
     if orden != 'espacio de trabajo' and not (peticion_bloques and cuerpo.lstrip().startswith(('```', '~~~'))):
         return None
-    cuerpo = cuerpo.strip()
     bloques = []
-    if cuerpo.startswith(('```', '~~~')):
+    if cuerpo.lstrip().startswith(('```', '~~~')):
+        cuerpo = cuerpo.strip()
         while cuerpo:
             bloque = leer_bloque_delimitado(cuerpo)
             if not bloque:
@@ -397,7 +397,7 @@ def plan_espacio(pregunta):
             else:
                 bloques.append((formato, contenido))
     elif cuerpo:
-        bloques.append(('', cuerpo))
+        bloques.append(('', cuerpo.strip('\r\n')))
     if not bloques or any(not bloque[1].strip() for bloque in bloques):
         return {'respuesta': 'Añade datos o un bloque de código o fórmula para revisar.'}
     return bloques
