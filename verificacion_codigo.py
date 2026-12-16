@@ -6,22 +6,42 @@ import sys
 from pathlib import Path
 
 
+ETIQUETAS_PYTHON = ("python", "py", "python3")
+
+
+def leer_bloque_delimitado(texto):
+    apertura = re.match(r"(`{3,}|~{3,})[ \t]*([\w-]*)[ \t]*\r?\n", texto)
+    if not apertura:
+        return None
+    cerca, lenguaje = apertura.groups()
+    cierre = re.compile(r"^ {0,3}" + cerca[0] + "{" + str(len(cerca)) + r",}[ \t]*(?=\r?$)", re.M).search(texto, apertura.end())
+    if not cierre:
+        return None
+    return lenguaje.lower(), texto[apertura.end():cierre.start()], texto[cierre.end():].lstrip()
+
+
 def verificar_fragmento(pregunta):
-    cabecera, marca, resto = pregunta.partition("```")
+    marca = re.search(r"`{3,}|~{3,}", pregunta)
     if not marca or not re.fullmatch(
         r"(?:¿?)(?:comprueba|verifica|valida|revisa) (?:la sintaxis(?: de| del)? )?"
         r"(?:(?:este|el|mi) )?(?:código|codigo|fragmento|script)(?: (?:de |en )?python)?[?:.\s]*",
-        cabecera.strip(), re.I
+        pregunta[:marca.start()].strip(), re.I
     ):
         return None
-    lenguaje, salto, bloque = resto.partition("\n")
-    if not salto or lenguaje.strip().casefold() not in {"python", "py", "python3"}:
-        return None
-    fuente, cierre, siguiente = bloque.partition("```")
-    if not cierre or siguiente.strip() or not fuente.strip():
-        return None
-
-    return comprobar_compilacion(fuente)
+    texto = pregunta[marca.start():]
+    apertura = re.match(r"(?:`{3,}|~{3,})([^\r\n]*)", texto)
+    etiqueta = apertura[1].strip().casefold()
+    if etiqueta not in ETIQUETAS_PYTHON:
+        if not re.search(r"\bpython\b", pregunta[:marca.start()], re.I):
+            return None
+        if etiqueta:
+            return {"respuesta": "El pedido indica Python y el bloque indica otro lenguaje. Revisa la etiqueta.",
+                    "verificacion_codigo": {"estado": "sin_verificar", "ejecutado": False}}
+    bloque = leer_bloque_delimitado(texto)
+    if not bloque or bloque[2] or not bloque[1].strip():
+        return {"respuesta": "Incluye un único bloque Python completo para comprobar su sintaxis.",
+                "verificacion_codigo": {"estado": "sin_verificar", "ejecutado": False}}
+    return comprobar_compilacion(bloque[1])
 
 
 def comprobar_compilacion(fuente):
@@ -97,6 +117,11 @@ def reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado):
     if error.get("estado") != "error_sintaxis":
         return fuente, resultado
     diagnostico = {k: error.get(k) for k in ("linea", "columna", "detalle")}
+    def conservar(mensaje, estado="sin_verificar", **evidencia):
+        error["reparacion_adaptativa"] = {"estado": estado, "diagnostico_original": diagnostico, **evidencia}
+        resultado["respuesta"] = mensaje + " Conservo el módulo original. " + resultado["respuesta"]
+        return fuente, resultado
+
     try:
         revision = cliente.chat.completions.create(
             model=modelo,
@@ -110,16 +135,24 @@ def reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado):
             response_format={"type": "json_object"})
         opcion = revision.choices[0] if revision.choices else None
         if not opcion or opcion.finish_reason != "stop" or opcion.message.refusal:
-            return fuente, resultado
+            return conservar("La reparación no produjo una propuesta completa.")
         objeto = json.loads(opcion.message.content or "")
         candidata = objeto.get("codigo") if isinstance(objeto, dict) else None
-        if not isinstance(candidata, str) or not candidata.strip() or len(candidata) > 64000 or candidata == fuente:
-            return fuente, resultado
+        if not isinstance(candidata, str) or not candidata.strip() or len(candidata) > 64000:
+            return conservar("La propuesta no contiene un módulo válido para comprobar.")
+        if candidata == fuente:
+            return conservar("La propuesta repite el código original.", "sin_cambios")
         verificada = comprobar_compilacion(candidata)
     except Exception:
-        return fuente, resultado
-    if verificada["verificacion_codigo"].get("estado") != "compila":
-        return fuente, resultado
+        return conservar("No se pudo obtener y verificar una reparación.")
+    comprobacion = verificada["verificacion_codigo"]
+    if comprobacion["estado"] == "error_sintaxis":
+        detalle = {k: comprobacion.get(k) for k in ("linea", "columna", "detalle")}
+        lugar = f" en la línea {detalle['linea']}" if detalle["linea"] else ""
+        return conservar(f"La propuesta contiene un error de sintaxis{lugar}: {detalle['detalle']}.",
+                         "error_sintaxis", error_candidata=detalle)
+    if comprobacion["estado"] != "compila":
+        return conservar("El compilador no pudo verificar la propuesta.")
     verificada["verificacion_codigo"]["reparacion_adaptativa"] = {
         "estado": "compila", "diagnostico_original": diagnostico}
     verificada["respuesta"] = "Reparación adaptativa guiada por el compilador. " + verificada["respuesta"]
@@ -129,11 +162,10 @@ def reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado):
 def reparar_fragmento(pedido, cliente, modelo):
     if re.match(r"^(?:aura[, :]*)?repara (?:este |el )?(?:c[oó]digo|fragmento|m[oó]dulo) python\b",
                 pedido.strip(), re.I):
-        bloque = re.fullmatch(r"[^\n`]*\n(`{3,})(?:python|py|python3)?[ \t]*\r?\n(.+?)^\1[ \t]*",
-                              pedido.strip(), re.I | re.M | re.S)
-        if not bloque:
+        bloque = leer_bloque_delimitado(pedido.strip().partition("\n")[2])
+        if not bloque or bloque[0] not in ("", *ETIQUETAS_PYTHON) or bloque[2] or not bloque[1].strip():
             return {"respuesta": "Incluye el módulo en un bloque Python delimitado para comprobarlo."}
-        fuente = bloque[2]
+        fuente = bloque[1]
         resultado = comprobar_compilacion(fuente)
         fuente, resultado = reparar_con_modelo(cliente, modelo, [{"role": "user", "content": "Repara la sintaxis del módulo adjunto."}], fuente, resultado)
         return adjuntar_modulo(fuente, resultado)

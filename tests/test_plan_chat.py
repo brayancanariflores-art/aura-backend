@@ -85,6 +85,50 @@ class ChatPrivado(unittest.TestCase):
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
 
+    def test_corrige_igualdad_en_el_espacio_del_proyecto(self):
+        def enviar(texto, **campos):
+            respuesta = self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela', **campos})
+            respuesta.raise_for_status()
+            return respuesta.json()
+
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            inicial = enviar('Espacio de trabajo\n```latex\n1/2 = 1/3\n```', espacio_envio=str(uuid.uuid4()))
+            self.assertEqual(inicial['espacio'][0]['estado'], 'requiere_revision')
+            anterior = inicial['revision_espacio']['id']
+            corregida = enviar(f'Corregir bloque 1 de {anterior}\n1/2 = 0.5')
+            self.assertEqual(corregida['espacio'][0]['estado'], 'igualdad_comprobada')
+            self.assertIn('valores exactos de ambos miembros coinciden', enviar('Estado del espacio de trabajo')['respuesta'])
+            modelo.assert_not_called()
+
+    def test_chat_descarta_respuestas_truncadas(self):
+        from contextlib import nullcontext
+        mensaje = SimpleNamespace(content='Texto a medias', tool_calls=[])
+        limite = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason='length')])
+        class Flujo:
+            def __iter__(self):
+                yield SimpleNamespace(type='content.delta', delta=mensaje.content)
+            def get_final_completion(self):
+                return limite
+
+        for progresivo in (False, True):
+            with self.subTest(progresivo=progresivo), patch.object(
+                    self.aura.ai_client.chat.completions, 'stream', return_value=nullcontext(Flujo())), patch.object(
+                    self.aura.ai_client.chat.completions, 'create', return_value=limite), patch.object(
+                    self.aura, 'guardar_en_historial') as historial, patch.object(
+                    self.aura, 'guardar_memorias_automaticas') as memoria:
+                r = self.chat.post('/chat', headers=self.headers,
+                                   json={'texto': 'Explica el sonido de una campana', 'progresivo': progresivo})
+                if progresivo:
+                    eventos = [json.loads(linea) for linea in r.text.splitlines()]
+                    self.assertEqual(eventos[0], {'delta': mensaje.content})
+                    self.assertIn('error', eventos[-1])
+                    self.assertFalse(any('fin' in e or 'respuesta' in e for e in eventos))
+                else:
+                    self.assertEqual(r.status_code, 502)
+                historial.assert_not_called()
+                memoria.assert_not_called()
+
     def test_promedio_valida_toda_la_lista(self):
         mensaje = SimpleNamespace(tool_calls=[], content='El promedio es 15.')
         opcion = SimpleNamespace(message=mensaje, finish_reason='stop')
@@ -186,6 +230,31 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(evidencia['estado'], 'compila')
         self.assertFalse(evidencia['ejecutado'])
 
+    def test_reparacion_descartada_conserva_codigo_y_diagnostico(self):
+        fuente = 'def f()\n    pass'
+        candidata = 'def f():\n    x ='
+        for codigo, fin, estado in ((candidata, 'stop', 'error_sintaxis'),
+                                    (candidata, 'length', 'sin_verificar'),
+                                    (fuente + '\n', 'stop', 'sin_cambios')):
+            with self.subTest(fin=fin, estado=estado):
+                mensaje = SimpleNamespace(refusal=None, content=json.dumps({'codigo': codigo}))
+                opcion = SimpleNamespace(message=mensaje, finish_reason=fin)
+                with patch.object(self.aura.ai_client.chat.completions, 'create',
+                                  return_value=SimpleNamespace(choices=[opcion])) as modelo:
+                    dato = self.chat.post('/chat', headers=self.headers, json={
+                        'texto': 'Repara este módulo Python\n```python\n' + fuente + '\n```'}).json()
+                modelo.assert_called_once()
+                evidencia = dato['verificacion_codigo']
+                self.assertEqual((evidencia['estado'], evidencia['linea']), ('error_sintaxis', 1))
+                self.assertFalse(evidencia['ejecutado'])
+                intento = evidencia['reparacion_adaptativa']
+                self.assertEqual(intento['estado'], estado)
+                self.assertIn(fuente, dato['respuesta'])
+                self.assertNotIn(candidata, dato['respuesta'])
+                if estado == 'error_sintaxis':
+                    self.assertEqual(intento['error_candidata']['linea'], 2)
+                    self.assertIn('línea 2', dato['respuesta'])
+
     def test_codigo_generado_recupera_dos_puntos(self):
         pedido = 'Escribe un módulo Python y comprueba su sintaxis.'
         for cuerpo, recuperado in [('    return x', True), ('    return x +', False)]:
@@ -233,7 +302,128 @@ class ChatPrivado(unittest.TestCase):
                     self.assertEqual(evidencia.get('linea'), linea)
                     self.assertFalse(evidencia['ejecutado'])
                     self.assertNotIn('ocho pruebas pasaron', r.json()['respuesta'])
+            bloque = '````python\ntexto = "```"\nreturn texto\n`````'
+            for orden in ('Comprueba este código Python:', 'Repara este módulo Python', 'Espacio de trabajo'):
+                # Una reparación válida también admite cercas largas sin invocar el modelo.
+                contenido = bloque.replace('return texto', 'print(texto)') if orden.startswith('Repara') else bloque
+                dato = self.chat.post('/chat', headers=self.headers, json={'texto': orden + '\n' + contenido}).json()
+                if orden == 'Espacio de trabajo':
+                    self.assertEqual(dato['espacio'][0]['estado'], 'error_sintaxis')
+                else:
+                    evidencia = dato['verificacion_codigo']
+                    self.assertFalse(evidencia['ejecutado'])
+                    self.assertEqual(evidencia['estado'], 'compila' if orden.startswith('Repara') else 'error_sintaxis')
+            for etiqueta in ('python3', '  PyThOn3\t'):
+                bloque = '`' * 3 + etiqueta + '\r\nx = 1\r\nreturn x\r\n```'
+                with self.subTest(etiqueta=etiqueta):
+                    directo = self.chat.post('/chat', headers=self.headers, json={
+                        'texto': 'Comprueba este código Python:\n' + bloque}).json()
+                    espacio = self.chat.post('/chat', headers=self.headers, json={
+                        'texto': 'Espacio de trabajo\n' + bloque}).json()
+                    self.assertEqual(directo['verificacion_codigo']['estado'], 'error_sintaxis')
+                    resultado = espacio['espacio'][0]
+                    self.assertEqual(resultado['herramienta'], 'python')
+                    self.assertEqual(resultado['verificacion_codigo'], directo['verificacion_codigo'])
+                    self.assertEqual(resultado['verificacion_codigo']['linea'], 2)
+                    self.assertFalse(resultado['verificacion_codigo']['ejecutado'])
+            for etiqueta, estado in (('', 'compila'), ('javascript', 'sin_verificar')):
+                pedido = 'Valida mi código Python:\n~~~' + etiqueta + '\nraise RuntimeError()\n  ~~~~'
+                respuesta = self.chat.post('/chat', headers=self.headers, json={'texto': pedido}).json()
+                self.assertEqual(respuesta['verificacion_codigo']['estado'], estado)
+                self.assertFalse(respuesta['verificacion_codigo']['ejecutado'])
+            incompleto = self.chat.post('/chat', headers=self.headers, json={'texto':
+                'Comprueba este código Python:\n````python\nx = 1\n```'}).json()
+            self.assertEqual(incompleto['verificacion_codigo']['estado'], 'sin_verificar')
             modelo.assert_not_called()
+
+    def test_analisis_actual_del_proyecto_usa_sus_tareas(self):
+        mensaje = SimpleNamespace(content='Análisis de prueba.', tool_calls=[])
+        cierre = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason='stop')])
+
+        def enviar(texto):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': texto})
+            r.raise_for_status()
+            return r.json()
+
+        with patch.object(self.aura, 'web_search', return_value='Resultado externo de prueba') as buscar, \
+             patch.object(self.aura.ai_client.chat.completions, 'create', return_value=cierre) as modelo, \
+             patch.object(self.aura, 'guardar_memorias_automaticas'):
+            for pedido in ('Analiza las tareas de Proyecto Centinela hoy.',
+                           '¿Qué tareas de este proyecto conviene priorizar esta semana?'):
+                respuesta = enviar(pedido)['respuesta']
+                self.assertIn('Localizar una caja', respuesta)
+                self.assertNotIn('Separar una referencia ajena', respuesta)
+                opciones = modelo.call_args.kwargs
+                self.assertNotIn('tools', opciones)
+                self.assertTrue(any('Localizar una caja' in m['content'] for m in opciones['messages']
+                                    if m['role'] == 'system'))
+            ambigua = enviar('Analiza hoy las tareas de Proyecto Centinela y Estrella Azul.')
+            self.assertEqual(ambigua['estado_contexto'], 'requiere_aclaracion')
+            buscar.assert_not_called()
+            externa = enviar('Analiza en internet las noticias de hoy sobre Proyecto Centinela.')
+            self.assertEqual(externa['respuesta'], 'Resultado externo de prueba')
+            buscar.assert_called_once()
+
+    def test_chat_respeta_pedido_sin_busqueda_web(self):
+        mensaje = SimpleNamespace(content='Explicación de prueba.', tool_calls=[])
+        cierre = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason='stop')])
+        with patch.object(self.aura, 'web_search', return_value='Búsqueda de prueba') as buscar, patch.object(
+                self.aura.ai_client.chat.completions, 'create', return_value=cierre) as modelo, patch.object(
+                self.aura, 'guardar_memorias_automaticas'):
+            for pedido in ('Sin internet, explica qué significa actualidad.',
+                           'Explica cómo se forman las noticias sin consultar la web.',
+                           'No busques en línea. Resume este texto.',
+                           'Resume esto sin buscar nada por internet.'):
+                r = self.chat.post('/chat', headers=self.headers, json={'texto': pedido})
+                self.assertEqual(r.json()['respuesta'], mensaje.content)
+                self.assertNotIn('tools', modelo.call_args.kwargs)
+            buscar.assert_not_called()
+            modelo.return_value = SimpleNamespace(choices=[SimpleNamespace(
+                finish_reason='tool_calls', message=SimpleNamespace(tool_calls=[object()]))])
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': 'Responde sin internet.'})
+            self.assertEqual(r.status_code, 502)
+            buscar.assert_not_called()
+            with patch.object(self.aura.ai_client.chat.completions, 'stream') as stream:
+                flujo = stream.return_value.__enter__.return_value
+                flujo.get_final_completion.return_value = modelo.return_value
+                r = self.chat.post('/chat', headers=self.headers,
+                                   json={'texto': 'Responde sin internet.', 'progresivo': True})
+                self.assertIn('error', json.loads(r.text.strip()))
+                self.assertNotIn('tools', stream.call_args.kwargs)
+                buscar.assert_not_called()
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': 'Busca noticias sobre pueblos sin internet.'})
+            self.assertEqual(r.json()['respuesta'], 'Búsqueda de prueba')
+            buscar.assert_called_once()
+
+    def test_cita_incompleta_no_descarta_las_fuentes_validas(self):
+        primera = SimpleNamespace(url='https://example.org/uno', title='Primera\nfuente')
+        segunda = SimpleNamespace(url='https://example.org/dos', title=None)
+        danada = SimpleNamespace(url='https://[', title='Referencia incompleta')
+        respuesta = SimpleNamespace(status='completed', output_text='Resumen de muestra.',
+            output=[SimpleNamespace(content=[SimpleNamespace(annotations=[primera, danada, primera, segunda])])])
+        def enviar(texto):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': texto})
+            r.raise_for_status()
+            return r.json()['respuesta']
+
+        with patch.object(self.aura.ai_client.responses, 'create', return_value=respuesta) as buscar:
+            self.assertEqual(enviar('Busca noticias sobre el lote ficticio'), 'Resumen de muestra.')
+            fuentes = enviar('Dame las fuentes')
+            self.assertEqual(fuentes.splitlines(), ['- Primera fuente: https://example.org/uno',
+                                                    '- Fuente: https://example.org/dos'])
+            buscar.assert_called_once()
+            respuesta.output[0].content[0].annotations = [danada]
+            self.assertIn('No pude obtener fuentes verificables', enviar('Busca noticias sobre el lote ficticio'))
+
+    def test_busqueda_interrumpida_no_avala_un_resumen(self):
+        cita = SimpleNamespace(url='https://example.org/muestra', title='Muestra')
+        parcial = SimpleNamespace(status='incomplete', output_text='Conclusión sin terminar',
+                                  output=[SimpleNamespace(content=[SimpleNamespace(annotations=[cita])])])
+        with patch.object(self.aura.ai_client.responses, 'create', return_value=parcial):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': 'Busca noticias sobre el lote ficticio'})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('no se completó', r.json()['respuesta'])
+        self.assertNotIn('Conclusión sin terminar', r.json()['respuesta'])
 
     def test_plan_de_busquedas_comparte_evidencia_y_limita_ejecuciones(self):
         llamadas = [dict(id=str(i), type='function', function=dict(
@@ -242,10 +432,11 @@ class ChatPrivado(unittest.TestCase):
         mensaje = SimpleNamespace(tool_calls=[SimpleNamespace(id=t['id'], function=SimpleNamespace(
             **t['function'])) for t in llamadas], model_dump=lambda **_: {
                 'role': 'assistant', 'tool_calls': llamadas})
-        respuestas = [SimpleNamespace(choices=[SimpleNamespace(message=m)]) for m in (
-            mensaje, SimpleNamespace(content='Se consultó el lote A.'))]
+        respuestas = [SimpleNamespace(choices=[SimpleNamespace(message=m, finish_reason=fin)]) for m, fin in (
+            (mensaje, 'tool_calls'), (SimpleNamespace(content='Se consultó el lote A.'), 'stop'))]
         with patch.object(self.aura.ai_client.chat.completions, 'create', side_effect=respuestas) as modelo, \
-             patch.object(self.aura, 'web_search', return_value='Dato de muestra') as buscar, \
+             patch.object(self.aura, 'web_search', return_value='Dato de muestra' + self.aura.SECCION +
+                          '- Muestra: https://example.org/lote') as buscar, \
              patch.object(self.aura, 'guardar_memorias_automaticas'):
             salida = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
             self.assertEqual(salida.status_code, 200)
@@ -253,6 +444,35 @@ class ChatPrivado(unittest.TestCase):
             usados = [m['content'] for m in modelo.call_args.kwargs['messages'] if m['role'] == 'tool']
             self.assertEqual(usados[:2], ['Dato de muestra'] * 2)
             self.assertIn('pendiente', usados[4])
+
+            self.assertIn('con fuentes: 3', salida.json()['respuesta'])
+            self.assertIn('sin ejecutar por el límite: 1', salida.json()['respuesta'])
+
+            modelo.side_effect = respuestas
+            buscar.side_effect = [buscar.return_value, 'La búsqueda no se completó.', buscar.return_value]
+            parcial = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
+            self.assertIn('con fuentes: 2', parcial.json()['respuesta'])
+            self.assertIn('sin fuentes verificables: 1', parcial.json()['respuesta'])
+            self.assertIn('sin ejecutar por el límite: 1', parcial.json()['respuesta'])
+            self.assertEqual(buscar.call_count, 6)
+            fuentes = self.chat.post('/chat', headers=self.headers, json={'texto': 'Dame las fuentes'})
+            self.assertEqual(fuentes.json()['respuesta'], '- Muestra: https://example.org/lote')
+            buscar.side_effect = None
+
+            respuestas[1].choices[0].finish_reason = 'length'
+            modelo.side_effect = respuestas
+            with patch.object(self.aura, 'guardar_en_historial') as historial:
+                truncada = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
+                self.assertEqual(truncada.status_code, 502)
+                historial.assert_not_called()
+
+            buscar.return_value = 'No pude obtener fuentes verificables.'
+            modelo.reset_mock()
+            modelo.side_effect = [respuestas[0]]
+            sin_fuentes = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
+            self.assertEqual(sin_fuentes.status_code, 200)
+            self.assertIn('fuentes verificables', sin_fuentes.json()['respuesta'])
+            self.assertEqual(modelo.call_count, 1)
 
     def test_plan_local_desde_primera_lectura_sin_evidencia(self):
         proyecto = 'Proyecto Centinela'
@@ -379,6 +599,31 @@ class ChatPrivado(unittest.TestCase):
         with patch.object(espacio_chat, 'revisar_bloque', side_effect=AssertionError('Retirada')):
             espacio_chat.recuperar_espacios(ruta)
         self.assertNotIn('recuperacion_automatica', enviar('Estado del espacio de trabajo').json()['revision_espacio'])
+
+    def test_reintento_pendiente_exige_revision_vigente(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+
+        def enviar(envio, texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela', 'espacio_envio': envio})
+
+        primero, pendiente, ultimo = (str(uuid.uuid4()) for _ in range(3))
+        completo = 'Espacio de trabajo\n```latex\n1+1=2\n```'
+        dos_bloques = completo + '\n```python\nx = 3\n```'
+        original = enviar(primero, completo).json()
+        def interrumpir(_):
+            raise InterruptedError()
+
+        with patch.dict(espacio_chat.HERRAMIENTAS, python=interrumpir):
+            with self.assertRaises(InterruptedError):
+                enviar(pendiente, dos_bloques)
+        enviar(ultimo, completo).raise_for_status()
+        with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as lector:
+            self.assertEqual(enviar(pendiente, dos_bloques).status_code, 409)
+            self.assertEqual(enviar(primero, completo).json(), original)
+            lector.assert_not_called()
 
     def test_recuperacion_se_detiene_si_falta_evidencia(self):
         import espacio_chat
@@ -524,6 +769,35 @@ class ChatPrivado(unittest.TestCase):
                 entrada = entrada.replace('x = 1', 'x = 2')
         self.assertFalse(self.servicio.entradas)
 
+    def test_reintento_expreso_de_un_bloque_inconcluso_conserva_los_demas(self):
+        import espacio_chat
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+
+        fuente = 'x = 1'
+        texto = f'Espacio de trabajo\n```csv\nA,B\n1,2\n```\n```python\n{fuente}\n```'
+        with patch.dict(espacio_chat.HERRAMIENTAS, python=lambda _: {
+                'tipo': 'codigo', 'estado': 'sin_verificar', 'detalle': 'Tiempo agotado.'}):
+            inicial = enviar(texto).json()
+        origen = inicial['revision_espacio']['id']
+        guardada = inicial['espacio'][1]['fuente']
+        self.assertEqual(guardada, fuente + '\n')
+        orden = f'Corregir bloque 2 de {origen}\n{guardada}'
+        with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as lector:
+            estado = enviar('Estado del espacio de trabajo').json()['revision_espacio']
+            self.assertEqual((estado.get('accion'), estado.get('bloque')), ('corregir', 2))
+            lector.assert_not_called()
+            respuesta = enviar(orden)
+            respuesta.raise_for_status()
+            final = respuesta.json()
+            self.assertEqual(final['espacio'][0], inicial['espacio'][0])
+            self.assertEqual(final['espacio'][1]['estado'], 'compila')
+            self.assertNotEqual(final['revision_espacio']['id'], origen)
+            self.assertEqual(enviar(orden).json(), final)
+            lector.assert_called_once_with('python', guardada)
+
     def test_relectura_conjunta_recalcula_pendientes(self):
         import espacio_chat
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
@@ -607,6 +881,164 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(tabla['estado'], 'criterios_cumplidos')
             modelo.assert_not_called()
 
+    def test_espacio_diagnostica_unicode_incompleto_y_conserva_pares_validos(self):
+        from espacio_chat import leer_criterios
+
+        for formato, fuente, lugar in (
+                ('json', r'[{"\ud800":"A"}]', 'cabecera'),
+                ('jsonl', r'{"zona":"N"}' + '\n' + r'{"zona":{"valor":"\udfff"}}', 'fila de datos 2')):
+            with self.subTest(formato=formato):
+                r = self.chat.post('/chat', headers=self.headers, json={
+                    'texto': f'Espacio de trabajo\n```{formato}\n{fuente}\n```'})
+                r.raise_for_status()
+                bloque = r.json()['espacio'][0]
+                self.assertEqual(bloque['estado'], 'requiere_revision')
+                self.assertIn(lugar, bloque['detalle'].lower())
+                self.assertNotIn('filas', bloque)
+        with self.assertRaisesRegex(ValueError, 'Unicode'):
+            leer_criterios(r'{"columnas":["\ud800"]}')
+
+        fuente = r'[{"zona":"\ud83d\udce6"}]'
+        r = self.chat.post('/chat', headers=self.headers, json={
+            'texto': 'Espacio de trabajo\n```json\n' + fuente + '\n```'})
+        r.raise_for_status()
+        self.assertEqual(r.json()['espacio'][0]['filas'], [['📦']])
+
+    def test_tablas_json_conservan_precision_y_rechazan_constantes_invalidas(self):
+        def revisar(formato, registro):
+            contenido = '[' + registro + ']' if formato == 'json' else registro
+            texto = f'Espacio de trabajo\n```{formato}\n{contenido}\n```'
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': texto})
+            r.raise_for_status()
+            return r.json()['espacio'][0]
+
+        for formato in ('json', 'jsonl'):
+            with self.subTest(formato=formato):
+                registro = '{"medida":0.12345678901234567890,"serie":[1e400,"1e400",{"cero":-0}]}'
+                tabla = revisar(formato, registro)
+                self.assertEqual(tabla['estado'], 'estructura_comprobada')
+                self.assertEqual(tabla['filas'][0], ['0.12345678901234567890', '[1e400, "1e400", {"cero": -0}]'])
+                for constante in ('NaN', 'Infinity', '-Infinity'):
+                    fallo = revisar(formato, '{"valor":' + constante + '}')
+                    self.assertEqual(fallo['estado'], 'requiere_revision')
+                    self.assertNotIn('filas', fallo)
+                    if formato == 'jsonl':
+                        self.assertIn('línea 1', fallo['detalle'])
+
+    def test_corrige_fila_csv_cuando_falla_la_deteccion_del_separador(self):
+        def enviar(texto, **campos):
+            respuesta = self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela', **campos})
+            respuesta.raise_for_status()
+            return respuesta.json()
+
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            for separador in (',', ';'):
+                with self.subTest(separador=separador):
+                    fuente = ('Serie|Valor\nA|1\nB|2|3').replace('|', separador)
+                    revision = enviar(f'Espacio de trabajo\n```csv\n{fuente}\n```',
+                                      espacio_envio=str(uuid.uuid4()))
+                    bloque = revision['espacio'][0]
+                    self.assertEqual(bloque['estado'], 'requiere_revision')
+                    self.assertIn('Fila de datos 2: se esperaban 2 columnas y se leyeron 3', bloque['detalle'])
+                    self.assertNotIn('filas', bloque)
+                    recibo = revision['revision_espacio']['id']
+                    self.assertEqual(bloque.get('fuente'), fuente + '\n')
+                    retomada = enviar('Retomar revisión ' + recibo)['espacio'][0]
+                    self.assertEqual(retomada['fuente'], bloque['fuente'])
+                    corregida = enviar(f'Corregir bloque 1 de {recibo}\n' + retomada['fuente'].rsplit(separador, 1)[0])
+                    self.assertEqual(corregida['espacio'][0]['filas'], [['A', '1'], ['B', '2']])
+            modelo.assert_not_called()
+
+    def test_tsv_respeta_columnas_y_detecta_filas_incompletas(self):
+        def revisar(ultima):
+            texto = ('Espacio de trabajo\n```tsv\nSerie\tZona, sector\tCantidad\n'
+                     'A\tNorte, interior\t2\n' + ultima +
+                     '\n```\n```criterios-tabla\n{"filas":2}\n```')
+            respuesta = self.chat.post('/chat', headers=self.headers, json={'texto': texto})
+            respuesta.raise_for_status()
+            return respuesta.json()['espacio'][0]
+
+        incompleta = revisar('B\tSur, exterior')
+        self.assertEqual(incompleta['estado'], 'requiere_revision')
+        self.assertIn('Fila de datos 2', incompleta['detalle'])
+        self.assertNotIn('filas', incompleta)
+        self.assertNotIn('lector_sugerido', incompleta)
+        completa = revisar('B\tSur, exterior\t')
+        self.assertEqual(completa['estado'], 'criterios_cumplidos')
+        self.assertEqual(completa['herramienta'], 'tsv')
+        self.assertEqual(completa['cabeceras'], ['Serie', 'Zona, sector', 'Cantidad'])
+        self.assertEqual(completa['filas'][1], ['B', 'Sur, exterior', ''])
+
+    def test_corregir_tsv_conserva_la_ultima_celda_vacia(self):
+        def enviar(texto):
+            respuesta = self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+            respuesta.raise_for_status()
+            return respuesta.json()
+
+        fuente = 'Serie\tCantidad\nA'
+        inicial = enviar(f'Espacio de trabajo\n```tsv\n{fuente}\n```')
+        self.assertEqual(inicial['espacio'][0]['estado'], 'requiere_revision')
+        orden = 'Corregir bloque 1 de ' + inicial['revision_espacio']['id'] + '\n' + fuente + '\t'
+        corregida = enviar(orden)
+        self.assertEqual(corregida['espacio'][0].get('filas'), [['A', '']])
+        self.assertEqual(enviar(orden), corregida)
+        self.assertEqual(enviar('Retomar espacio de trabajo'), corregida)
+
+    def test_retomar_rechaza_resultados_guardados_incompletos(self):
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+
+        inicial = enviar('Espacio de trabajo\n```csv\nA,B\n1,2\n```').json()
+        envio = inicial['revision_espacio']['id']
+        import espacio_chat
+        with sqlite3.connect(Path(carpeta) / 'espacios.sqlite3') as db, \
+             patch.object(espacio_chat, 'revisar_bloque') as lector:
+            for guardado in ('{}', '[', '[{"tipo":"tabla"}]', '[null, null]'):
+                db.execute('UPDATE revisiones SET resultados=? WHERE envio=?', (guardado, envio))
+                db.commit()
+                estado = enviar('Estado del espacio de trabajo').json()
+                self.assertNotIn('revision_espacio', estado)
+                self.assertEqual(enviar('Retomar espacio de trabajo').status_code, 409)
+                self.assertEqual(enviar(f'Corregir bloque 1 de {envio}\nA,B\n1,3').status_code, 409)
+                registrado, = db.execute('SELECT resultados FROM revisiones WHERE envio=?', (envio,)).fetchone()
+                self.assertEqual(registrado, guardado)
+            lector.assert_not_called()
+
+    def test_recuperacion_comprueba_el_plan_antes_de_usar_lectores(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        ruta = Path(carpeta) / 'espacios.sqlite3'
+        def enviar(texto, proyecto):
+            return self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'espacio_proyecto': proyecto})
+
+        proyectos = ('Proyecto Centinela', 'Estrella Azul')
+        tabla = 'Espacio de trabajo\n```csv\nA,B\n1,2\n```'
+        with sqlite3.connect(ruta) as db:
+            for proyecto in proyectos:
+                envio = enviar(tabla, proyecto).json()['revision_espacio']['id']
+                db.execute("UPDATE revisiones SET resultados='[]' WHERE envio=?", (envio,))
+                db.execute("INSERT INTO recuperaciones VALUES(?,?,?)", (proyecto, '', envio))
+                db.commit()
+            # El primer bloque es válido y el segundo tiene criterios ilegibles.
+            plan = json.dumps([['csv', 'A,B\n1,2'], ['csv', 'A,B\n3,4', {'filas': True}]])
+            db.execute('UPDATE revisiones SET plan=? WHERE proyecto=?', (plan, proyectos[0]))
+            db.commit()
+            with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as lector:
+                espacio_chat.recuperar_espacios(ruta)
+                self.assertEqual(lector.call_count, 1)
+                self.assertEqual(enviar('Retomar espacio de trabajo', proyectos[0]).status_code, 409)
+                self.assertNotIn('revision_espacio', enviar('Estado del espacio de trabajo', proyectos[0]).json())
+                self.assertEqual(lector.call_count, 1)
+            registros = dict(db.execute('SELECT proyecto,resultados FROM revisiones'))
+            self.assertEqual(registros[proyectos[0]], '[]')
+            self.assertEqual(json.loads(registros[proyectos[1]])[0]['estado'], 'estructura_comprobada')
+
     def test_criterios_de_tabla_por_chat_y_evidencia_guardada(self):
         carpeta = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
@@ -633,7 +1065,53 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(tabla['estado'], 'criterios_cumplidos')
         self.assertEqual(tabla['herramienta'], 'json')
         self.assertIn('Cantidad de filas: cumple', enviar('Estado del espacio de trabajo').json()['respuesta'])
+        for formato, datos, lector in [('csv', '"Serie",Zona\nA,N\nB,S', 'csv'),
+                                       ('', '[{"Serie":"A","Zona":"N"},{"Serie":"B","Zona":"S"}]', 'json')]:
+            with self.subTest(formato=lector):
+                datos = datos.replace('A', 'A\ufeffZ')
+                texto = f'Espacio de trabajo\n```{formato}\n\ufeff{datos}\n```'
+                tabla = enviar(texto + reglas).json()['espacio'][0]
+                self.assertEqual(tabla['estado'], 'criterios_cumplidos')
+                self.assertEqual(tabla['herramienta'], lector)
+                self.assertEqual(tabla['filas'][0][0], 'A\ufeffZ')
+                estado = enviar('Estado del espacio de trabajo').json()['respuesta']
+                self.assertIn('Columnas obligatorias: cumple', estado)
+                self.assertIn('Cantidad de filas: cumple', estado)
         modelo.assert_not_called()
+
+    def test_ejecucion_reconoce_una_igualdad_solo_tras_corregirla_y_autorizarla(self):
+        proyecto = 'Proyecto Centinela'
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        tarea = self.aura.guardar_tarea(proyecto, 'Comprobar la medida')['id']
+        def chat(texto):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'espacio_proyecto': proyecto})
+            r.raise_for_status()
+            return r.json()
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            espacio = chat(f'Espacio de trabajo\n```dependencias\n{tarea}\n```\n```latex\n1/2 = 1/3\n```')
+            origen = espacio['revision_espacio']['id']
+            eid = str(uuid.uuid4())
+            r = self.chat.post('/autonomia/ejecuciones', headers=self.headers, json={
+                'id_envio': eid, 'proyecto': proyecto, 'modo': 'continuo', 'confirmar': True,
+                'diagrama': {'revision': origen, 'bloque': 1},
+                'afirmaciones': [{'tarea_id': tarea, 'estado_afirmado': 'pendiente', 'bloque_evidencia': 2}]})
+            r.raise_for_status()
+            motor = self.aura.ejecuciones
+            bloqueo = motor.obtener(eid)
+            self.assertEqual(bloqueo['estado'], 'bloqueada')
+            self.assertEqual(bloqueo['evidencias'][0]['resultado_bloque'], 'requiere_revision')
+            nueva = chat(f'Corregir bloque 2 de {origen}\n1/2 = 0.5')['revision_espacio']['id']
+            propuesta = motor.ultima_del_proyecto(proyecto, revisar_bloqueo=True)
+            self.assertEqual(propuesta['estado'], 'bloqueada')
+            self.assertEqual(propuesta['comprobacion_actual'].get('revision_propuesta'), nueva)
+            vinculada = motor.renovar_revision(eid, bloqueo['revision'], nueva, True)
+            motor.control(eid, 'reanudar', vinculada['revision'])
+            motor.continuar(eid)
+            final = motor.obtener(eid)
+            self.assertEqual(final['estado'], 'finalizada')
+            self.assertEqual([(e['resultado_bloque'], e['veredicto']) for e in final['evidencias']],
+                             [('requiere_revision', 'registro_no_disponible'), ('igualdad_comprobada', 'verificada')])
+            modelo.assert_not_called()
 
     def test_continuo_exige_evidencia_del_bloque_autorizado(self):
         proyecto = 'Proyecto Centinela'
@@ -1019,7 +1497,7 @@ class ChatPrivado(unittest.TestCase):
 
     def test_intencion_documental_en_chat(self):
         mensaje = SimpleNamespace(content='Solución simulada del ejercicio.', tool_calls=[])
-        salida = SimpleNamespace(choices=[SimpleNamespace(message=mensaje)])
+        salida = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason='stop')])
         with TemporaryDirectory() as carpeta, patch.object(self.aura, 'DATA_DIR', carpeta), \
              patch.object(self.aura, 'buscar_documentos_locales', wraps=self.aura.buscar_documentos_locales) as buscar, \
              patch.object(self.aura.ai_client.chat.completions, 'create', return_value=salida) as modelo, \

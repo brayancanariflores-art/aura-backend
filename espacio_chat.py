@@ -8,14 +8,31 @@ import sqlite3
 import uuid
 from contextlib import closing
 
-from verificacion_codigo import comprobar_compilacion
+from igualdad_numerica import miembros_exactos
+from verificacion_codigo import ETIQUETAS_PYTHON, comprobar_compilacion, leer_bloque_delimitado
+
+
+ESTADOS_CORREGIBLES = frozenset({'criterios_incumplidos', 'requiere_revision', 'error_sintaxis'})
+
+ESTADOS_EDITABLES = ESTADOS_CORREGIBLES | {'sin_verificar'}
+
+_SUSTITUTO_UNICODE = re.compile(r'[\ud800-\udfff]')
+
+
+def validar_textos(valores, ubicacion):
+    for columna, valor in enumerate(valores, 1):
+        if _SUSTITUTO_UNICODE.search(valor):
+            raise ValueError(f'{ubicacion}, columna {columna}: hay un carácter Unicode incompleto.')
 
 
 def tabla(cabeceras, filas):
     if not filas or not 1 <= len(cabeceras) <= 20 or len(filas) > 100:
         raise ValueError('Se admiten de 1 a 100 filas de datos y hasta 20 columnas.')
-    if any(len(fila) != len(cabeceras) for fila in filas):
-        raise ValueError('Las filas deben tener el mismo número de columnas.')
+    validar_textos(cabeceras, 'Cabecera')
+    for numero, fila in enumerate(filas, 1):
+        if len(fila) != len(cabeceras):
+            raise ValueError(f'Fila de datos {numero}: se esperaban {len(cabeceras)} columnas y se leyeron {len(fila)}.')
+        validar_textos(fila, f'Fila de datos {numero}')
     return dict(tipo='tabla', estado='estructura_comprobada', cabeceras=cabeceras, filas=filas,
                 detalle=f'{len(filas)} filas de datos y {len(cabeceras)} columnas.')
 
@@ -27,18 +44,46 @@ def objeto_sin_duplicados(pares):
     return objeto
 
 
+class NumeroJSON(str):
+    """Token numérico validado por el lector JSON; conserva su escritura original."""
+
+
+def entero_tabla(token):
+    # Los demás enteros ya tienen escritura canónica y conservan el límite del lector.
+    return NumeroJSON(token) if token == '-0' else int(token)
+
+
+def constante_invalida(token):
+    raise ValueError(f'{token} no es un número JSON válido.')
+
+
+def cargar_datos_json(texto):
+    return json.loads(texto, parse_float=NumeroJSON, parse_int=entero_tabla,
+                      parse_constant=constante_invalida, object_pairs_hook=objeto_sin_duplicados)
+
+
+def texto_json(valor):
+    if isinstance(valor, NumeroJSON):
+        return str(valor)
+    if isinstance(valor, list):
+        return '[' + ', '.join(map(texto_json, valor)) + ']'
+    if isinstance(valor, dict):
+        return '{' + ', '.join(f'{texto_json(k)}: {texto_json(v)}' for k, v in valor.items()) + '}'
+    return json.dumps(valor, ensure_ascii=False)
+
+
 def tabla_de_objetos(registros):
     if not isinstance(registros, list) or not registros or not all(isinstance(r, dict) for r in registros):
         raise ValueError('Se necesita una lista de objetos JSON.')
     claves = list(registros[0])
     if any(r.keys() != registros[0].keys() for r in registros):
         raise ValueError('Los objetos tienen campos distintos.')
-    return tabla(claves, [[v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    return tabla(claves, [[str(v) if isinstance(v, str) else texto_json(v)
                           for v in (r[k] for k in claves)] for r in registros])
 
 
 def leer_json(texto):
-    return tabla_de_objetos(json.loads(texto, object_pairs_hook=objeto_sin_duplicados))
+    return tabla_de_objetos(cargar_datos_json(texto))
 
 
 def leer_jsonl(texto):
@@ -49,7 +94,7 @@ def leer_jsonl(texto):
         if len(registros) == 100:
             raise ValueError('Se admiten hasta 100 registros por bloque.')
         try:
-            objeto = json.loads(linea, object_pairs_hook=objeto_sin_duplicados)
+            objeto = cargar_datos_json(linea)
             if not isinstance(objeto, dict):
                 raise ValueError('Se esperaba un objeto.')
         except ValueError as error:
@@ -91,23 +136,60 @@ def leer_markdown(texto):
     return tabla(cabeceras, [celdas_markdown(linea) for linea in lineas[2:]])
 
 
-def leer_delimitado(texto):
+def separador_de_cabecera(texto):
+    candidatos = []
+    for separador in ',;\t':
+        lector = csv.reader(io.StringIO(texto, newline=''), delimiter=separador, strict=True)
+        try:
+            cabecera = next(lector, [])
+        except csv.Error:
+            continue
+        if len(cabecera) > 1:
+            candidatos.append(separador)
+    if len(candidatos) != 1:
+        raise ValueError('No se encontró un separador uniforme entre columnas.')
+    return candidatos[0]
+
+
+def leer_delimitado(texto, dialecto=None):
+    opciones = {}
+    if dialecto is None:
+        try:
+            dialecto = csv.Sniffer().sniff(texto, delimiters=',;\t')
+        except csv.Error:
+            # Una fila irregular puede impedir la detección aunque la cabecera sea inequívoca.
+            dialecto = 'excel'
+            opciones['delimiter'] = separador_de_cabecera(texto)
+    lector = csv.reader(io.StringIO(texto, newline=''), dialecto, strict=True, **opciones)
     try:
-        dialecto = csv.Sniffer().sniff(texto, delimiters=',;\t')
+        cabeceras = next(lector, [])
+        filas = list(lector)
     except csv.Error:
-        raise ValueError('No se encontró un separador uniforme entre columnas.') from None
-    cabeceras, *filas = csv.reader(io.StringIO(texto), dialecto, strict=True)
+        raise ValueError(f'Revisa las comillas y los campos del registro que termina en la línea {lector.line_num}.') from None
     return tabla(cabeceras, filas)
 
 
 def revisar_python(texto):
     resultado = comprobar_compilacion(texto)
-    return dict(tipo='codigo', fuente=texto, estado=resultado['verificacion_codigo']['estado'],
-                detalle=resultado['respuesta'])
+    evidencia = resultado['verificacion_codigo']
+    return dict(tipo='codigo', fuente=texto, estado=evidencia['estado'],
+                detalle=resultado['respuesta'], verificacion_codigo=evidencia)
 
 
 def presentar_formula(texto):
-    return dict(tipo='formula', fuente=texto, estado='presentada', detalle='Fórmula para visualizar.')
+    miembros = miembros_exactos(texto)
+    if miembros is None:
+        return dict(tipo='formula', fuente=texto, estado='presentada',
+                    detalle='Fórmula presentada. Su validez matemática queda por comprobar.')
+    izquierda, derecha = miembros
+    if izquierda is None or derecha is None:
+        return dict(tipo='formula', fuente=texto, estado='requiere_revision', motivo='division_por_cero',
+                    detalle='Hay una división por cero. Revisa el denominador y vuelve a comprobar la igualdad.')
+    coincide = izquierda == derecha
+    veredicto = 'Igualdad numérica comprobada.' if coincide else 'Los miembros de la igualdad difieren.'
+    return dict(tipo='formula', fuente=texto, estado='igualdad_comprobada' if coincide else 'requiere_revision',
+                izquierda=str(izquierda), derecha=str(derecha),
+                detalle=f'{veredicto} Izquierda: {izquierda}. Derecha: {derecha}.')
 
 
 def revisar_dependencias(texto):
@@ -142,9 +224,15 @@ def revisar_dependencias(texto):
                 detalle=detalle)
 
 
-HERRAMIENTAS = {'json': leer_json, 'csv': leer_delimitado, 'python': revisar_python, 'latex': presentar_formula,
+HERRAMIENTAS = {'json': leer_json, 'csv': leer_delimitado, 'tsv': lambda texto: leer_delimitado(texto, 'excel-tab'),
+                'python': revisar_python, 'latex': presentar_formula,
                 'jsonl': leer_jsonl, 'markdown': leer_markdown, 'dependencias': revisar_dependencias}
-ALIAS = {'tsv': 'csv', 'py': 'python', 'tex': 'latex', 'ndjson': 'jsonl', 'md': 'markdown'}
+LECTORES_TABLA = {'json', 'jsonl', 'csv', 'tsv', 'markdown'}
+ALIAS = {**dict.fromkeys(ETIQUETAS_PYTHON, 'python'), 'tex': 'latex', 'ndjson': 'jsonl', 'md': 'markdown'}
+
+
+def admite_criterios(formato):
+    return not formato or ALIAS.get(formato, formato) in LECTORES_TABLA
 
 
 def leer_criterios(texto):
@@ -152,6 +240,10 @@ def leer_criterios(texto):
         reglas = json.loads(texto, object_pairs_hook=objeto_sin_duplicados)
     except (ValueError, RecursionError):
         raise ValueError('Los criterios de tabla deben ser un objeto JSON válido.') from None
+    return validar_criterios(reglas)
+
+
+def validar_criterios(reglas):
     if not isinstance(reglas, dict) or not reglas or reglas.keys() - {'columnas', 'filas'}:
         raise ValueError('Indica columnas obligatorias, un número de filas o ambos en criterios-tabla.')
     if 'columnas' in reglas:
@@ -160,6 +252,7 @@ def leer_criterios(texto):
                 or any(not isinstance(n, str) or not n.strip() for n in nombres)
                 or len(set(nombres)) != len(nombres)):
             raise ValueError('Indica entre 1 y 20 nombres de columna distintos y no vacíos.')
+        validar_textos(nombres, 'Criterios de tabla')
     if 'filas' in reglas and (type(reglas['filas']) is not int or not 1 <= reglas['filas'] <= 100):
         raise ValueError('El número esperado de filas debe ser un entero entre 1 y 100.')
     return reglas
@@ -214,9 +307,9 @@ def parece_tabla_markdown(lineas):
 
 def lector_alternativo(formato, texto):
     formato = ALIAS.get(formato, formato)
-    if formato not in ('json', 'jsonl', 'csv', 'markdown'):
+    if formato not in LECTORES_TABLA:
         return None
-    lineas = texto.strip().splitlines()
+    lineas = texto.removeprefix('\ufeff').strip().splitlines()
     if not lineas:
         return None
     if parece_tabla_markdown(lineas):
@@ -226,6 +319,8 @@ def lector_alternativo(formato, texto):
     elif lineas[0].startswith('{') and all(l.lstrip().startswith('{') for l in lineas if l.strip()):
         candidato = 'jsonl'
     elif len(lineas) > 1 and any(sep in lineas[0] and sep in lineas[1] for sep in (',', ';', '\t')):
+        if formato == 'tsv' and '\t' in lineas[0]:
+            return None
         candidato = 'csv'
     else:
         return None
@@ -234,6 +329,8 @@ def lector_alternativo(formato, texto):
 
 def revisar_bloque(formato, texto, criterios=None):
     formato = ALIAS.get(formato, formato)
+    if not formato or formato in LECTORES_TABLA:
+        texto = texto.removeprefix('\ufeff')
     lineas = texto.strip().splitlines()
     nombre = formato or ('markdown' if parece_tabla_markdown(lineas) else 'json')
     intentos = []
@@ -277,30 +374,28 @@ def plan_espacio(pregunta):
     peticion_bloques = re.fullmatch(
         r'(?:revisa|comprueba|analiza|valida|visualiza) (?:estos|los|estos dos|estos tres) '
         r'(?:bloques|datos|fragmentos)', orden)
-    if orden != 'espacio de trabajo' and not (peticion_bloques and cuerpo.lstrip().startswith('```')):
+    if orden != 'espacio de trabajo' and not (peticion_bloques and cuerpo.lstrip().startswith(('```', '~~~'))):
         return None
     cuerpo = cuerpo.strip()
     bloques = []
-    if cuerpo.startswith('```'):
-        patron = re.compile(r'```([\w-]*)[ \t]*\r?\n(.*?)^\x60{3}[ \t]*(?=\r?$)', re.M | re.S)
+    if cuerpo.startswith(('```', '~~~')):
         while cuerpo:
-            bloque = patron.match(cuerpo)
+            bloque = leer_bloque_delimitado(cuerpo)
             if not bloque:
-                return {'respuesta': 'Usa hasta cuatro bloques delimitados con tres acentos graves.'}
-            formato = bloque[1].lower()
+                return {'respuesta': 'Usa hasta cuatro bloques con una línea de cierre del mismo tipo y longitud igual o mayor.'}
+            formato, contenido, cuerpo = bloque
             if formato == 'criterios-tabla':
-                if not bloques or len(bloques[-1]) != 2 or bloques[-1][0] not in ('', 'csv', 'tsv', 'json', 'jsonl', 'ndjson', 'markdown', 'md'):
+                if not bloques or len(bloques[-1]) != 2 or not admite_criterios(bloques[-1][0]):
                     return {'respuesta': 'Coloca un solo bloque criterios-tabla después de la tabla que quieras verificar.'}
                 try:
-                    reglas = leer_criterios(bloque[2])
+                    reglas = leer_criterios(contenido)
                 except ValueError as error:
                     return {'respuesta': str(error)}
                 bloques[-1] = (*bloques[-1], reglas)
             elif len(bloques) == 4:
                 return {'respuesta': 'Usa hasta cuatro bloques de datos.'}
             else:
-                bloques.append((formato, bloque[2]))
-            cuerpo = cuerpo[bloque.end():].strip()
+                bloques.append((formato, contenido))
     elif cuerpo:
         bloques.append(('', cuerpo))
     if not bloques or any(not bloque[1].strip() for bloque in bloques):
@@ -476,6 +571,48 @@ def contrastar_dependencias(diagrama, tareas, *, mostrar_nombres=False):
     return ' '.join(lineas)
 
 
+class ConflictoDeEnvio(ValueError):
+    pass
+
+
+def leer_plan_guardado(datos):
+    mensaje = 'El plan guardado está incompleto o no se puede leer.'
+    try:
+        plan = json.loads(datos, object_pairs_hook=objeto_sin_duplicados)
+        if not isinstance(plan, list) or not 1 <= len(plan) <= 4:
+            raise ValueError
+        for bloque in plan:
+            if not isinstance(bloque, list) or len(bloque) not in (2, 3):
+                raise ValueError
+            formato, fuente = bloque[:2]
+            if not isinstance(formato, str) or not isinstance(fuente, str) or not fuente.strip():
+                raise ValueError
+            if len(bloque) == 3:
+                if not admite_criterios(formato):
+                    raise ValueError
+                validar_criterios(bloque[2])
+    except (ValueError, TypeError, RecursionError) as error:
+        raise ConflictoDeEnvio(mensaje) from error
+    return plan
+
+
+def leer_resultados_guardados(datos, total):
+    mensaje = 'La evidencia guardada está incompleta o no se puede leer. No se pudo confirmar esta revisión.'
+    try:
+        resultados = json.loads(datos)
+    except (ValueError, TypeError, RecursionError) as error:
+        raise ConflictoDeEnvio(mensaje) from error
+    if not isinstance(resultados, list) or not 1 <= total <= 4 or len(resultados) > total:
+        raise ConflictoDeEnvio(mensaje)
+    for resultado in resultados:
+        if not isinstance(resultado, dict) or not all(
+            isinstance(resultado.get(campo), str) and resultado[campo].strip()
+            for campo in ('tipo', 'estado', 'detalle')
+        ):
+            raise ConflictoDeEnvio(mensaje)
+    return resultados
+
+
 def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_nombres=False):
     """Instantánea de la última revisión del ámbito, sin reanudar ni transmitir contenido."""
     if not ruta.is_file():
@@ -492,15 +629,15 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
         if fila is None:
             return {}
         plan, datos, envio = fila
-        plan = json.loads(plan)
+        plan = leer_plan_guardado(plan)
         total = len(plan)
-        resultados = json.loads(datos)
-        if not isinstance(resultados, list) or not 1 <= total <= 4 or len(resultados) > total:
-            raise ValueError('Registro incompleto')
+        resultados = leer_resultados_guardados(datos, total)
         descripciones = {
             ('tabla', 'estructura_comprobada'): 'Se comprobó la estructura de la tabla.',
             ('codigo', 'compila'): 'Python compiló el código. Falta comprobar su comportamiento.',
             ('codigo', 'error_sintaxis'): 'Hay un error de sintaxis. Revisa y vuelve a presentar el código.',
+            ('formula', 'igualdad_comprobada'): 'Los valores exactos de ambos miembros coinciden.',
+            ('formula', 'requiere_revision'): 'Los valores exactos de ambos miembros difieren.',
             ('formula', 'presentada'): 'Fórmula presentada. Su validez matemática queda por comprobar.',
         }
         pasos = []
@@ -515,10 +652,12 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
                 r = resultados[indice]
                 if r['estado'] == 'sin_verificar':
                     sin_verificar.append(indice + 1)
-                if r['estado'] in ('criterios_incumplidos', 'requiere_revision', 'error_sintaxis'):
+                if r['estado'] in ESTADOS_CORREGIBLES:
                     corregir.append(indice + 1)
                 detalle = descripciones.get((r['tipo'], r['estado']),
                     'Sin comprobación concluyente. Revisa el diagnóstico del bloque.')
+                if r['tipo'] == 'formula' and r.get('motivo') == 'division_por_cero':
+                    detalle = 'La igualdad contiene una división por cero.'
                 if r['tipo'] == 'tabla' and r['estado'] in ('criterios_cumplidos', 'criterios_incumplidos'):
                     # Solo etiquetas fijas llegan al plan del proyecto, nunca nombres ni celdas.
                     etiquetas = {'columnas': 'Columnas obligatorias', 'filas': 'Cantidad de filas'}
@@ -564,8 +703,9 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
                 pasos.append(f"Para corregir el bloque {bloque}: {criterios_pendientes[bloque]}")
             pasos.append(f'Siguiente paso: aportar contenido corregido para el bloque {bloque} y comprobarlo de nuevo.')
         elif sin_verificar:
-            numeros = ', '.join(map(str, sin_verificar))
-            pasos.append(f'Siguiente paso: vuelve a enviar los bloques {numeros} al espacio de trabajo cuando la herramienta esté disponible.')
+            bloque = sin_verificar[0]
+            decision = {'accion': 'corregir', 'bloque': bloque}
+            pasos.append(f'Siguiente paso: vuelve a comprobar el bloque {bloque} cuando la herramienta esté disponible. Puedes usar el contenido guardado.')
         else:
             pasos.append('La revisión local terminó. El alcance de cada comprobación figura arriba.')
         if sin_verificar:
@@ -579,10 +719,6 @@ def evidencia_del_espacio(ruta, proyecto, mision=''):
     return estado_del_espacio(ruta, proyecto, mision).get('respuesta')
 
 
-class ConflictoDeEnvio(ValueError):
-    pass
-
-
 def propuesta_relectura(resultados):
     bloques = [n for n, r in enumerate(resultados, 1)
                if r.get('estado') == 'requiere_revision' and r.get('lector_sugerido') in ('csv', 'json', 'jsonl', 'markdown')]
@@ -591,7 +727,7 @@ def propuesta_relectura(resultados):
 
 def respuesta_revision(resultados, envio, mision, plan):
     # El editor recibe la fuente exacta, incluso al retomar revisiones anteriores.
-    resultados = [{**r, 'fuente': bloque[1]} if r['estado'] == 'criterios_incumplidos' else r
+    resultados = [{**r, 'fuente': bloque[1]} if r['estado'] in ESTADOS_EDITABLES else r
                   for r, bloque in zip(resultados, plan, strict=True)]
     return {**respuesta_bloques(resultados), 'revision_espacio': {'id': envio, 'mision': mision, **propuesta_relectura(resultados)}}
 
@@ -686,7 +822,8 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
     destino = 'r-' + str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(identidad, ensure_ascii=False)))
     if not fila or (fila[0] != origen and (previa or fila[0] != destino)):
         raise ConflictoDeEnvio('La revisión cambió. Retoma el espacio antes de corregir.')
-    plan, resultados = json.loads(fila[1]), json.loads(fila[2])
+    plan = leer_plan_guardado(fila[1])
+    resultados = leer_resultados_guardados(fila[2], len(plan))
     if fila[0] == destino:
         return respuesta_revision(resultados, destino, mision, plan)
     if len(resultados) != len(plan) or (numero is not None and not 1 <= numero <= len(plan)):
@@ -703,7 +840,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
                 return previsualizar_diagrama(resultados[indice], fuente, origen, numero, mision, tareas, ids)
             if fuente == plan[indice][1] and resultados[indice]['estado'] == 'orden_comprobado':
                 return respuesta_revision(resultados, origen, mision, plan)
-        elif resultados[indice]['estado'] not in ('requiere_revision', 'error_sintaxis', 'criterios_incumplidos'):
+        elif resultados[indice]['estado'] not in ESTADOS_EDITABLES:
             raise ConflictoDeEnvio('El bloque elegido ya tiene un resultado sin errores pendientes.')
         if fuente is None:
             sugerido = lector_alternativo(*plan[indice][:2])
@@ -750,7 +887,7 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                     db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
                                (proyecto, mision, envio))
                     return {'respuesta': 'Recuperación automática desactivada para esta revisión.'}
-                plan = json.loads(guardado)
+                plan = leer_plan_guardado(guardado)
             else:
                 datos = json.dumps(plan, ensure_ascii=False)
                 if not envio:
@@ -774,17 +911,19 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                 # Los lectores concurrentes pueden consultar, pero solo un trabajador
                 # verifica el siguiente bloque. Las herramientas aquí son locales y acotadas.
                 db.execute('BEGIN IMMEDIATE')
-                if origen and db.execute('SELECT max(rowid) FROM revisiones WHERE proyecto=? AND mision=?',
-                                         (proyecto, mision)).fetchone()[0] != revision:
-                    raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
-                resultados = json.loads(db.execute('SELECT resultados FROM revisiones WHERE rowid=?',
-                                                    (revision,)).fetchone()[0])
-                if len(resultados) == len(plan):
+                datos, = db.execute('SELECT resultados FROM revisiones WHERE rowid=?', (revision,)).fetchone()
+                resultados = leer_resultados_guardados(datos, len(plan))
+                terminada = len(resultados) == len(plan)
+                # Un reenvío puede consultar su recibo histórico. Solo la revisión vigente
+                # puede continuar trabajando o responder a una orden de reanudación.
+                if origen or not terminada:
+                    vigente = db.execute('SELECT max(rowid) FROM revisiones WHERE proyecto=? AND mision=?',
+                                         (proyecto, mision)).fetchone()[0]
+                    if revision != vigente:
+                        raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
+                if terminada:
                     return respuesta_revision(resultados, str(envio), mision, plan)
                 if (automatica or reenvio) and resultados and resultados[-1]['estado'] == 'sin_verificar':
-                    if db.execute('SELECT max(rowid) FROM revisiones WHERE proyecto=? AND mision=?',
-                                  (proyecto, mision)).fetchone()[0] != revision:
-                        raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
                     db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
                                (proyecto, mision, envio))
                     siguiente = len(resultados) + 1
