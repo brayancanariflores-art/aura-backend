@@ -596,20 +596,29 @@ def leer_plan_guardado(datos):
     return plan
 
 
-def leer_resultados_guardados(datos, total):
+def leer_resultados_guardados(datos, plan):
     mensaje = 'La evidencia guardada está incompleta o no se puede leer. No se pudo confirmar esta revisión.'
     try:
         resultados = json.loads(datos)
     except (ValueError, TypeError, RecursionError) as error:
         raise ConflictoDeEnvio(mensaje) from error
-    if not isinstance(resultados, list) or not 1 <= total <= 4 or len(resultados) > total:
+    if not isinstance(resultados, list) or not 1 <= len(plan) <= 4 or len(resultados) > len(plan):
         raise ConflictoDeEnvio(mensaje)
-    for resultado in resultados:
+    for bloque, resultado in zip(plan, resultados):
         if not isinstance(resultado, dict) or not all(
             isinstance(resultado.get(campo), str) and resultado[campo].strip()
             for campo in ('tipo', 'estado', 'detalle')
         ):
             raise ConflictoDeEnvio(mensaje)
+        if resultado['estado'] == 'orden_comprobado':
+            if bloque[0] != 'dependencias' or resultado['tipo'] != 'dependencias':
+                raise ConflictoDeEnvio(mensaje)
+            try:
+                esperado = revisar_dependencias(bloque[1])
+            except ValueError as error:
+                raise ConflictoDeEnvio(mensaje) from error
+            if any(resultado.get(campo) != esperado[campo] for campo in ('etapas', 'dependencias')):
+                raise ConflictoDeEnvio(mensaje)
     return resultados
 
 
@@ -631,7 +640,7 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
         plan, datos, envio = fila
         plan = leer_plan_guardado(plan)
         total = len(plan)
-        resultados = leer_resultados_guardados(datos, total)
+        resultados = leer_resultados_guardados(datos, plan)
         descripciones = {
             ('tabla', 'estructura_comprobada'): 'Se comprobó la estructura de la tabla.',
             ('codigo', 'compila'): 'Python compiló el código. Falta comprobar su comportamiento.',
@@ -823,7 +832,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
     if not fila or (fila[0] != origen and (previa or fila[0] != destino)):
         raise ConflictoDeEnvio('La revisión cambió. Retoma el espacio antes de corregir.')
     plan = leer_plan_guardado(fila[1])
-    resultados = leer_resultados_guardados(fila[2], len(plan))
+    resultados = leer_resultados_guardados(fila[2], plan)
     if fila[0] == destino:
         return respuesta_revision(resultados, destino, mision, plan)
     if len(resultados) != len(plan) or (numero is not None and not 1 <= numero <= len(plan)):
@@ -912,7 +921,7 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                 # verifica el siguiente bloque. Las herramientas aquí son locales y acotadas.
                 db.execute('BEGIN IMMEDIATE')
                 datos, = db.execute('SELECT resultados FROM revisiones WHERE rowid=?', (revision,)).fetchone()
-                resultados = leer_resultados_guardados(datos, len(plan))
+                resultados = leer_resultados_guardados(datos, plan)
                 terminada = len(resultados) == len(plan)
                 # Un reenvío puede consultar su recibo histórico. Solo la revisión vigente
                 # puede continuar trabajando o responder a una orden de reanudación.
