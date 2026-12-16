@@ -769,6 +769,35 @@ class ChatPrivado(unittest.TestCase):
                 entrada = entrada.replace('x = 1', 'x = 2')
         self.assertFalse(self.servicio.entradas)
 
+    def test_reintento_expreso_de_un_bloque_inconcluso_conserva_los_demas(self):
+        import espacio_chat
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+
+        fuente = 'x = 1'
+        texto = f'Espacio de trabajo\n```csv\nA,B\n1,2\n```\n```python\n{fuente}\n```'
+        with patch.dict(espacio_chat.HERRAMIENTAS, python=lambda _: {
+                'tipo': 'codigo', 'estado': 'sin_verificar', 'detalle': 'Tiempo agotado.'}):
+            inicial = enviar(texto).json()
+        origen = inicial['revision_espacio']['id']
+        guardada = inicial['espacio'][1]['fuente']
+        self.assertEqual(guardada, fuente + '\n')
+        orden = f'Corregir bloque 2 de {origen}\n{guardada}'
+        with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as lector:
+            estado = enviar('Estado del espacio de trabajo').json()['revision_espacio']
+            self.assertEqual((estado.get('accion'), estado.get('bloque')), ('corregir', 2))
+            lector.assert_not_called()
+            respuesta = enviar(orden)
+            respuesta.raise_for_status()
+            final = respuesta.json()
+            self.assertEqual(final['espacio'][0], inicial['espacio'][0])
+            self.assertEqual(final['espacio'][1]['estado'], 'compila')
+            self.assertNotEqual(final['revision_espacio']['id'], origen)
+            self.assertEqual(enviar(orden).json(), final)
+            lector.assert_called_once_with('python', guardada)
+
     def test_relectura_conjunta_recalcula_pendientes(self):
         import espacio_chat
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))

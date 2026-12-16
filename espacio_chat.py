@@ -14,6 +14,8 @@ from verificacion_codigo import ETIQUETAS_PYTHON, comprobar_compilacion, leer_bl
 
 ESTADOS_CORREGIBLES = frozenset({'criterios_incumplidos', 'requiere_revision', 'error_sintaxis'})
 
+ESTADOS_EDITABLES = ESTADOS_CORREGIBLES | {'sin_verificar'}
+
 _SUSTITUTO_UNICODE = re.compile(r'[\ud800-\udfff]')
 
 
@@ -701,8 +703,9 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
                 pasos.append(f"Para corregir el bloque {bloque}: {criterios_pendientes[bloque]}")
             pasos.append(f'Siguiente paso: aportar contenido corregido para el bloque {bloque} y comprobarlo de nuevo.')
         elif sin_verificar:
-            numeros = ', '.join(map(str, sin_verificar))
-            pasos.append(f'Siguiente paso: vuelve a enviar los bloques {numeros} al espacio de trabajo cuando la herramienta esté disponible.')
+            bloque = sin_verificar[0]
+            decision = {'accion': 'corregir', 'bloque': bloque}
+            pasos.append(f'Siguiente paso: vuelve a comprobar el bloque {bloque} cuando la herramienta esté disponible. Puedes usar el contenido guardado.')
         else:
             pasos.append('La revisión local terminó. El alcance de cada comprobación figura arriba.')
         if sin_verificar:
@@ -724,7 +727,7 @@ def propuesta_relectura(resultados):
 
 def respuesta_revision(resultados, envio, mision, plan):
     # El editor recibe la fuente exacta, incluso al retomar revisiones anteriores.
-    resultados = [{**r, 'fuente': bloque[1]} if r['estado'] in ESTADOS_CORREGIBLES else r
+    resultados = [{**r, 'fuente': bloque[1]} if r['estado'] in ESTADOS_EDITABLES else r
                   for r, bloque in zip(resultados, plan, strict=True)]
     return {**respuesta_bloques(resultados), 'revision_espacio': {'id': envio, 'mision': mision, **propuesta_relectura(resultados)}}
 
@@ -837,7 +840,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
                 return previsualizar_diagrama(resultados[indice], fuente, origen, numero, mision, tareas, ids)
             if fuente == plan[indice][1] and resultados[indice]['estado'] == 'orden_comprobado':
                 return respuesta_revision(resultados, origen, mision, plan)
-        elif resultados[indice]['estado'] not in ESTADOS_CORREGIBLES:
+        elif resultados[indice]['estado'] not in ESTADOS_EDITABLES:
             raise ConflictoDeEnvio('El bloque elegido ya tiene un resultado sin errores pendientes.')
         if fuente is None:
             sugerido = lector_alternativo(*plan[indice][:2])
