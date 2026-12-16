@@ -1009,6 +1009,28 @@ class ChatPrivado(unittest.TestCase):
                 self.assertEqual(registrado, guardado)
             lector.assert_not_called()
 
+    def test_diagrama_guardado_debe_corresponder_a_su_fuente(self):
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+
+        inicial = enviar('Espacio de trabajo\n```dependencias\nPreparar -> Revisar\n```').json()
+        envio = inicial['revision_espacio']['id']
+        valido, = inicial['espacio']
+        self.assertEqual(enviar('Retomar espacio de trabajo').json(), inicial)
+        with sqlite3.connect(Path(carpeta) / 'espacios.sqlite3') as db:
+            for cambio in ({'etapas': []}, {'dependencias': {'Preparar': [], 'Revisar': []},
+                                            'etapas': [['Preparar', 'Revisar']]}):
+                with self.subTest(cambio=cambio):
+                    db.execute('UPDATE revisiones SET resultados=? WHERE envio=?',
+                               (json.dumps([{**valido, **cambio}]), envio))
+                    db.commit()
+                    self.assertNotIn('revision_espacio', enviar('Estado del espacio de trabajo').json())
+                    self.assertEqual(enviar('Retomar espacio de trabajo').status_code, 409)
+
     def test_recuperacion_comprueba_el_plan_antes_de_usar_lectores(self):
         import espacio_chat
         carpeta = self.enterContext(TemporaryDirectory())
@@ -1407,6 +1429,16 @@ class ChatPrivado(unittest.TestCase):
                 return self.chat.get(ruta, headers=self.headers, params={
                     'proyecto': proyecto, 'revisar_bloqueo': True}).json()['ejecucion']
             self.assertEqual(lectura()['comprobacion_actual']['requisitos_faltantes'], faltantes)
+            with sqlite3.connect(Path(self.aura.DATA_DIR) / 'espacios.sqlite3') as db:
+                original, = db.execute('SELECT resultados FROM revisiones WHERE envio=?', (revision,)).fetchone()
+                alterado = json.loads(original)
+                alterado[0]['dependencias'] = {nombre: [] for nombre in (previo, intermedio, tarea)}
+                alterado[0]['etapas'] = [[previo, intermedio, tarea]]
+                db.execute('UPDATE revisiones SET resultados=? WHERE envio=?', (json.dumps(alterado), revision))
+                db.commit()
+                self.assertEqual(lectura()['comprobacion_actual']['motivo'], 'diagrama_no_vigente')
+                db.execute('UPDATE revisiones SET resultados=? WHERE envio=?', (original, revision))
+
             self.chat.post('/tareas/' + previo + '/completar', headers=self.headers).raise_for_status()
             vigente = lectura()
             self.assertEqual(vigente['comprobacion_actual']['veredicto'], 'verificada')

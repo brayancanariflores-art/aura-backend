@@ -81,7 +81,7 @@ if ai_client is None:
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
-from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
+from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, pide_omitir_busqueda, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -3068,9 +3068,7 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_ev
             WHERE proyecto=? AND mision=? AND envio=?""", (*ambito, referencia['revision'])).fetchone()
         if not origen:
             return bloqueo
-        original, nuevo = json.loads(origen[0]), json.loads(fila[2])
-        if not (1 <= len(original) <= 4 and 1 <= len(nuevo) <= 4):
-            return bloqueo
+        original, nuevo = leer_plan_guardado(origen[0]), leer_plan_guardado(fila[2])
         if (bloque_evidencia and bloque_evidencia != referencia['bloque'] and fila[0].startswith('r-')
                 and len(original) == len(nuevo) and bloque_evidencia <= len(nuevo)):
             indice = bloque_evidencia - 1
@@ -3083,18 +3081,18 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_ev
         if cambios:
             bloqueo['cambios_alcance'] = cambios
             indice = referencia['bloque'] - 1
-            resultados = json.loads(fila[1])
+            resultados = leer_resultados_guardados(fila[1], nuevo)
             diagrama = resultados[indice] if indice < len(resultados) else {}
             if diagrama.get('tipo') == 'dependencias' and diagrama.get('estado') == 'orden_comprobado':
                 if consultar:
                     tareas = tareas_para_diagrama(conn, proyecto)
                     _, motivos = resolver_vinculos(diagrama, tareas, consultar)
-                    anteriores = json.loads(origen[1])
+                    anteriores = leer_resultados_guardados(origen[1], original)
                     anterior = anteriores[indice] if indice < len(anteriores) else {}
                     bloqueo.update(vista_vinculos(diagrama, anterior, tareas, consultar, motivos, fila[0], indice + 1))
                 bloqueo['diagrama_para_preparar'] = {**referencia, 'revision': fila[0]}
         return bloqueo
-    resultados = json.loads(fila[1])
+    resultados = leer_resultados_guardados(fila[1], leer_plan_guardado(fila[2]))
     bloque = referencia['bloque']
     if bloque > len(resultados):
         return {'motivo': 'diagrama_no_vigente'}
