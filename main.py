@@ -3117,7 +3117,8 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_ev
                 datos['resultado_bloque'] = estado
                 if (r.get('tipo'), estado) not in {
                     ('tabla', 'criterios_cumplidos'), ('tabla', 'estructura_comprobada'),
-                    ('codigo', 'compila'), ('dependencias', 'orden_comprobado')
+                    ('codigo', 'compila'), ('dependencias', 'orden_comprobado'),
+                    ('formula', 'igualdad_comprobada')
                 }:
                     datos['motivo'] = 'bloque_sin_evidencia'
             return datos

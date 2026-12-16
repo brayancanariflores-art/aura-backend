@@ -1050,6 +1050,40 @@ class ChatPrivado(unittest.TestCase):
                 self.assertIn('Cantidad de filas: cumple', estado)
         modelo.assert_not_called()
 
+    def test_ejecucion_reconoce_una_igualdad_solo_tras_corregirla_y_autorizarla(self):
+        proyecto = 'Proyecto Centinela'
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        tarea = self.aura.guardar_tarea(proyecto, 'Comprobar la medida')['id']
+        def chat(texto):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'espacio_proyecto': proyecto})
+            r.raise_for_status()
+            return r.json()
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            espacio = chat(f'Espacio de trabajo\n```dependencias\n{tarea}\n```\n```latex\n1/2 = 1/3\n```')
+            origen = espacio['revision_espacio']['id']
+            eid = str(uuid.uuid4())
+            r = self.chat.post('/autonomia/ejecuciones', headers=self.headers, json={
+                'id_envio': eid, 'proyecto': proyecto, 'modo': 'continuo', 'confirmar': True,
+                'diagrama': {'revision': origen, 'bloque': 1},
+                'afirmaciones': [{'tarea_id': tarea, 'estado_afirmado': 'pendiente', 'bloque_evidencia': 2}]})
+            r.raise_for_status()
+            motor = self.aura.ejecuciones
+            bloqueo = motor.obtener(eid)
+            self.assertEqual(bloqueo['estado'], 'bloqueada')
+            self.assertEqual(bloqueo['evidencias'][0]['resultado_bloque'], 'requiere_revision')
+            nueva = chat(f'Corregir bloque 2 de {origen}\n1/2 = 0.5')['revision_espacio']['id']
+            propuesta = motor.ultima_del_proyecto(proyecto, revisar_bloqueo=True)
+            self.assertEqual(propuesta['estado'], 'bloqueada')
+            self.assertEqual(propuesta['comprobacion_actual'].get('revision_propuesta'), nueva)
+            vinculada = motor.renovar_revision(eid, bloqueo['revision'], nueva, True)
+            motor.control(eid, 'reanudar', vinculada['revision'])
+            motor.continuar(eid)
+            final = motor.obtener(eid)
+            self.assertEqual(final['estado'], 'finalizada')
+            self.assertEqual([(e['resultado_bloque'], e['veredicto']) for e in final['evidencias']],
+                             [('requiere_revision', 'registro_no_disponible'), ('igualdad_comprobada', 'verificada')])
+            modelo.assert_not_called()
+
     def test_continuo_exige_evidencia_del_bloque_autorizado(self):
         proyecto = 'Proyecto Centinela'
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
