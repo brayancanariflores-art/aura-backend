@@ -769,6 +769,22 @@ class ChatPrivado(unittest.TestCase):
                 entrada = entrada.replace('x = 1', 'x = 2')
         self.assertFalse(self.servicio.entradas)
 
+    def test_recuperacion_de_respuesta_incompleta_del_compilador(self):
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        for salida in (b'null', b'{}', b'{"estado":"error_sintaxis"}', b'{"estado":"pendiente"}'):
+            with self.subTest(salida=salida), patch('verificacion_codigo.subprocess.run',
+                    return_value=SimpleNamespace(stdout=salida)) as compilador:
+                respuesta = self.chat.post('/chat', headers=self.headers, json={
+                    'texto': 'Espacio de trabajo\n```python\nx = 1\n```\n```latex\nx\n```',
+                    'espacio_proyecto': 'Proyecto Centinela', 'espacio_recuperacion': True,
+                    'espacio_envio': str(uuid.uuid4())})
+                respuesta.raise_for_status()
+                parcial = respuesta.json()
+                self.assertEqual(compilador.call_count, 2)
+                self.assertEqual(parcial['espacio'][0]['verificacion_codigo'],
+                                 {'estado': 'sin_verificar', 'ejecutado': False})
+                self.assertEqual(parcial['revision_espacio']['bloque'], 2)
+
     def test_reintento_expreso_de_un_bloque_inconcluso_conserva_los_demas(self):
         import espacio_chat
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))

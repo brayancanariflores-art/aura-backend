@@ -44,14 +44,27 @@ def verificar_fragmento(pregunta):
     return comprobar_compilacion(bloque[1])
 
 
+def leer_diagnostico(salida):
+    datos = json.loads(salida)
+    if isinstance(datos, dict):
+        if datos.get("estado") == "compila":
+            return {"estado": "compila"}
+        if (datos.get("estado") == "error_sintaxis"
+                and isinstance(datos.get("detalle"), str) and datos["detalle"].strip()
+                and all(datos.get(campo) is None or type(datos[campo]) is int for campo in ("linea", "columna"))):
+            return {"estado": "error_sintaxis", "detalle": datos["detalle"],
+                    "linea": datos.get("linea"), "columna": datos.get("columna")}
+    return {"estado": "sin_verificar"}
+
+
 def comprobar_compilacion(fuente):
     try:
         proceso = subprocess.run(
             [sys.executable, "-I", "-S", "-Wignore", str(Path(__file__).resolve())],
             input=fuente.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env={}, timeout=3, check=True)
-        evidencia = json.loads(proceso.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
+        evidencia = leer_diagnostico(proceso.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         evidencia = {"estado": "sin_verificar"}
     estado = evidencia["estado"]
     if estado == "compila":
