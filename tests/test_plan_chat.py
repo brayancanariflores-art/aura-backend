@@ -941,6 +941,22 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(completa['cabeceras'], ['Serie', 'Zona, sector', 'Cantidad'])
         self.assertEqual(completa['filas'][1], ['B', 'Sur, exterior', ''])
 
+    def test_corregir_tsv_conserva_la_ultima_celda_vacia(self):
+        def enviar(texto):
+            respuesta = self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+            respuesta.raise_for_status()
+            return respuesta.json()
+
+        fuente = 'Serie\tCantidad\nA'
+        inicial = enviar(f'Espacio de trabajo\n```tsv\n{fuente}\n```')
+        self.assertEqual(inicial['espacio'][0]['estado'], 'requiere_revision')
+        orden = 'Corregir bloque 1 de ' + inicial['revision_espacio']['id'] + '\n' + fuente + '\t'
+        corregida = enviar(orden)
+        self.assertEqual(corregida['espacio'][0].get('filas'), [['A', '']])
+        self.assertEqual(enviar(orden), corregida)
+        self.assertEqual(enviar('Retomar espacio de trabajo'), corregida)
+
     def test_retomar_rechaza_resultados_guardados_incompletos(self):
         carpeta = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))

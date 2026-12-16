@@ -4158,7 +4158,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     retomar = bool(referencia) or pregunta.casefold() == 'retomar espacio de trabajo'
     consultar = pregunta.casefold() == 'estado del espacio de trabajo'
     planificar = pregunta.casefold() == 'plan revisado del espacio de trabajo'
-    orden_correccion, _, fuente = pregunta.partition('\n')
+    orden_correccion = pregunta.partition('\n')[0]
     bloque = re.fullmatch(r'(Corregir bloque|Detectar formato del bloque|Guardar diagrama|Previsualizar diagrama) ([1-4]) de (r-)?([0-9a-fA-F-]{36})', orden_correccion, re.I)
     if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar or consultar or planificar or bloque or peticion.espacio_recuperacion:
         proyecto = proyecto_validado(nombre) if nombre else None
@@ -4185,6 +4185,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 origen = (bloque[3] or '').lower() + str(uuid.UUID(bloque[4]))
             except ValueError:
                 raise HTTPException(422, "Identificador de revisión inválido")
+            # La fuente puede terminar en un tabulador que representa una celda vacía.
+            fuente = peticion.texto.lstrip().partition('\n')[2]
             detectar = bloque[1].casefold().startswith('detectar')
             if detectar and fuente.strip():
                 raise HTTPException(422, "La detección utiliza el contenido guardado del bloque")
