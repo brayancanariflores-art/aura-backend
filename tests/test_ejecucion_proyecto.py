@@ -140,6 +140,35 @@ class EjecucionProyecto(unittest.TestCase):
         self.assertEqual(self.motor.obtener('uno')['evidencias'][0]['motivo'], 'evidencia_invalida')
         self.assertEqual(self.motor.obtener('dos')['estado'], 'finalizada')
 
+    def test_recuperar_solo_anticipa_pasos_con_dependencias_comprobables(self):
+        ref = {'revision': 'ejemplo', 'bloque': 1}
+        ids = ['bloqueada', 'omitida', 'nula', 'malformada', 'dependiente', 'independiente']
+        pasos = [dict(tarea_id=t, estado_afirmado='pendiente', diagrama=ref) for t in ids]
+        verificar = self.motor.verificar
+
+        def lector(proyecto, afirmaciones):
+            paso, = afirmaciones
+            if paso['tarea_id'] == 'bloqueada':
+                return [{**paso, 'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
+                         'motivo': 'requisitos_pendientes',
+                         'requisitos_faltantes': [{'tarea_id': 'previa', 'estado': 'pendiente'}]}]
+            resultado = verificar(proyecto, afirmaciones)
+            previas = {'nula': None, 'malformada': [{}], 'dependiente': ['omitida'], 'independiente': []}
+            if paso['tarea_id'] in previas:
+                resultado[0]['tareas_previas'] = previas[paso['tarea_id']]
+            return resultado
+
+        self.motor.verificar = lector
+        self.motor.crear('uno', 'Ruta', 'continuo', pasos)
+        self.motor.crear('dos', 'Bodega', 'continuo', self.alcance)
+        self.motor.recuperar()
+        self.motor.recuperar()
+        resultado = self.motor.obtener('uno')
+        self.assertEqual(resultado['estado'], 'espera_requisitos')
+        self.assertEqual([p['tarea_id'] for p in resultado['pendientes']], ids[:-1])
+        self.assertEqual([e['tarea_id'] for e in resultado['evidencias']], ['bloqueada', 'independiente'])
+        self.assertEqual(self.motor.obtener('dos')['estado'], 'finalizada')
+
     def test_supervision_pausa_y_cancelacion_persisten(self):
         m = self.motor
         r = m.crear('dos', 'Ruta', 'supervisado', self.alcance)

@@ -230,8 +230,13 @@ class Ejecuciones:
     def _evidencia_paso(self, fila, afirmacion, numero=None, pendientes=None, *, dato=None):
         if dato is None:
             dato = self._leer_evidencia(fila['proyecto'], afirmacion)
-        if pendientes and pendientes.intersection(dato.get('tareas_previas', [])):
-            return None
+        if pendientes and dato['veredicto'] == 'verificada':
+            # Para adelantar un paso, el lector debe acreditar sus dependencias.
+            previas = dato.get('tareas_previas')
+            if not isinstance(previas, list) or not all(isinstance(t, str) and t.strip() for t in previas):
+                return None
+            if pendientes.intersection(previas):
+                return None
         evidencia = {**afirmacion, 'paso': numero or fila['siguiente'] + 1, 'veredicto': dato['veredicto'],
                      'estado_observado': (dato['evidencia_sqlite'] or {}).get('estado')}
         for campo in ('revision_candidata', 'cambios_alcance', 'diagrama_para_preparar', 'causa_vinculo'):
