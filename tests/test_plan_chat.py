@@ -914,7 +914,10 @@ class ChatPrivado(unittest.TestCase):
                     self.assertIn('Fila de datos 2: se esperaban 2 columnas y se leyeron 3', bloque['detalle'])
                     self.assertNotIn('filas', bloque)
                     recibo = revision['revision_espacio']['id']
-                    corregida = enviar(f'Corregir bloque 1 de {recibo}\n' + fuente.rsplit(separador, 1)[0])
+                    self.assertEqual(bloque.get('fuente'), fuente + '\n')
+                    retomada = enviar('Retomar revisión ' + recibo)['espacio'][0]
+                    self.assertEqual(retomada['fuente'], bloque['fuente'])
+                    corregida = enviar(f'Corregir bloque 1 de {recibo}\n' + retomada['fuente'].rsplit(separador, 1)[0])
                     self.assertEqual(corregida['espacio'][0]['filas'], [['A', '1'], ['B', '2']])
             modelo.assert_not_called()
 

@@ -12,6 +12,8 @@ from igualdad_numerica import miembros_exactos
 from verificacion_codigo import ETIQUETAS_PYTHON, comprobar_compilacion, leer_bloque_delimitado
 
 
+ESTADOS_CORREGIBLES = frozenset({'criterios_incumplidos', 'requiere_revision', 'error_sintaxis'})
+
 _SUSTITUTO_UNICODE = re.compile(r'[\ud800-\udfff]')
 
 
@@ -648,7 +650,7 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
                 r = resultados[indice]
                 if r['estado'] == 'sin_verificar':
                     sin_verificar.append(indice + 1)
-                if r['estado'] in ('criterios_incumplidos', 'requiere_revision', 'error_sintaxis'):
+                if r['estado'] in ESTADOS_CORREGIBLES:
                     corregir.append(indice + 1)
                 detalle = descripciones.get((r['tipo'], r['estado']),
                     'Sin comprobación concluyente. Revisa el diagnóstico del bloque.')
@@ -722,7 +724,7 @@ def propuesta_relectura(resultados):
 
 def respuesta_revision(resultados, envio, mision, plan):
     # El editor recibe la fuente exacta, incluso al retomar revisiones anteriores.
-    resultados = [{**r, 'fuente': bloque[1]} if r['estado'] == 'criterios_incumplidos' else r
+    resultados = [{**r, 'fuente': bloque[1]} if r['estado'] in ESTADOS_CORREGIBLES else r
                   for r, bloque in zip(resultados, plan, strict=True)]
     return {**respuesta_bloques(resultados), 'revision_espacio': {'id': envio, 'mision': mision, **propuesta_relectura(resultados)}}
 
@@ -835,7 +837,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
                 return previsualizar_diagrama(resultados[indice], fuente, origen, numero, mision, tareas, ids)
             if fuente == plan[indice][1] and resultados[indice]['estado'] == 'orden_comprobado':
                 return respuesta_revision(resultados, origen, mision, plan)
-        elif resultados[indice]['estado'] not in ('requiere_revision', 'error_sintaxis', 'criterios_incumplidos'):
+        elif resultados[indice]['estado'] not in ESTADOS_CORREGIBLES:
             raise ConflictoDeEnvio('El bloque elegido ya tiene un resultado sin errores pendientes.')
         if fuente is None:
             sugerido = lector_alternativo(*plan[indice][:2])
