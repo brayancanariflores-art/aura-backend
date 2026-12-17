@@ -676,10 +676,14 @@ class ChatPrivado(unittest.TestCase):
             origen = parcial['revision_espacio']['id']
             orden = 'Retomar revisión ' + origen
             with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as lector:
-                segunda = enviar(orden)
+                segunda = enviar(orden + ' desde el bloque 2')
                 self.assertEqual(segunda['revision_espacio'].get('bloque'), 3)
                 lector.assert_called_once_with('python', 'y = 2\n')
-            final = enviar(orden)
+                repetida = self.chat.post('/chat', headers=self.headers, json={
+                    'texto': orden + ' desde el bloque 2', 'espacio_proyecto': 'Proyecto Centinela'})
+                self.assertEqual(repetida.status_code, 409)
+                lector.assert_called_once_with('python', 'y = 2\n')
+            final = enviar(orden + ' desde el bloque 3')
         self.assertEqual([r['estado'] for r in final['espacio']],
                          ['sin_verificar', 'sin_verificar', 'igualdad_comprobada'])
 

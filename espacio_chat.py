@@ -878,7 +878,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
     return respuesta_revision(resultados, destino, mision, plan)
 
 
-def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, origen=None, automatica=False, retirar=False):
+def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, origen=None, automatica=False, retirar=False, desde_bloque=None):
     bloques_al_retomar = 0
     # Un registro inmutable identifica el plan. Cada resultado se confirma por separado.
     with closing(sqlite3.connect(ruta, timeout=20)) as db:
@@ -909,6 +909,8 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                 if not automatica:
                     # La decisión expresa cubre los resultados que ya existían al retomar.
                     bloques_al_retomar = len(leer_resultados_guardados(datos_previos, plan))
+                    if desde_bloque is not None and desde_bloque != bloques_al_retomar + 1:
+                        raise ConflictoDeEnvio('El progreso de la revisión cambió. Consulta el estado actual.')
             else:
                 datos = json.dumps(plan, ensure_ascii=False)
                 if not envio:

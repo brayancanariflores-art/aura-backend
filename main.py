@@ -4155,7 +4155,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             proyecto = proyecto_validado(bloqueo[1])
             if proyecto:
                 return {'respuesta': consultar_bloqueo_proyecto(proyecto)}
-    referencia = re.fullmatch(r'(Retomar revisión|Desactivar recuperación|Aplicar lectores propuestos de) ((?:r-)?[a-f0-9-]{36})', pregunta, re.I)
+    continuacion = re.fullmatch(r'(Retomar revisión (?:r-)?[a-f0-9-]{36}) desde el bloque ([1-4])', pregunta, re.I)
+    referencia = re.fullmatch(r'(Retomar revisión|Desactivar recuperación|Aplicar lectores propuestos de) ((?:r-)?[a-f0-9-]{36})', continuacion[1] if continuacion else pregunta, re.I)
     retomar = bool(referencia) or pregunta.casefold() == 'retomar espacio de trabajo'
     consultar = pregunta.casefold() == 'estado del espacio de trabajo'
     planificar = pregunta.casefold() == 'plan revisado del espacio de trabajo'
@@ -4214,6 +4215,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                                             str(peticion.espacio_envio) if peticion.espacio_envio else None, plan, correccion,
                                             origen=referencia[2].lower() if referencia else None,
                                             automatica=peticion.espacio_recuperacion,
+                                            desde_bloque=int(continuacion[2]) if continuacion else None,
                                             retirar=bool(referencia and referencia[1].casefold() == "desactivar recuperación"))
         except ConflictoDeEnvio as error:
             raise HTTPException(409, str(error)) from error
