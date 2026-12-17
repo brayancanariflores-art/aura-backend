@@ -328,7 +328,7 @@ class Ejecuciones:
         while self.paso(eid):
             pass
 
-    def revisar_espera(self, proyecto):
+    def _comprobar_espera(self, proyecto):
         with self.conectar() as db:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN IMMEDIATE')
@@ -337,13 +337,18 @@ class Ejecuciones:
             if fila is None:
                 return
             self._comprobar(db, fila)
-        self.continuar(fila['id'])
+        return fila['id']
+
+    def revisar_espera(self, proyecto):
+        eid = self._comprobar_espera(proyecto)
+        if eid is not None:
+            self.continuar(eid)
 
     def recuperar(self):
         with self.conectar() as db:
             esperas = db.execute("SELECT proyecto FROM ejecuciones_proyecto WHERE estado='espera_requisitos'").fetchall()
         for proyecto, in esperas:
-            self.revisar_espera(proyecto)
+            self._comprobar_espera(proyecto)
         with self.conectar() as db:
             ids = db.execute("SELECT id FROM ejecuciones_proyecto WHERE estado='activa'").fetchall()
         pendientes = [eid for eid, in ids]

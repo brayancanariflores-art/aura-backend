@@ -41,6 +41,27 @@ class EjecucionProyecto(unittest.TestCase):
         with self.assertRaises(HTTPException):
             m.crear('uno', 'Otro', 'continuo', self.alcance)
 
+    def test_reinicio_reparte_los_turnos_al_liberarse_una_espera(self):
+        motor = self.motor
+        pasos = [dict(tarea_id=f'tarea-{n}', estado_afirmado='pendiente') for n in range(4)]
+        def esperar(proyecto, afirmaciones):
+            return [{**afirmaciones[0], 'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
+                     'motivo': 'requisitos_pendientes',
+                     'requisitos_faltantes': [{'tarea_id': 'previa', 'estado': 'pendiente'}]}]
+        motor.verificar = esperar
+        motor.crear('uno', 'Ruta', 'continuo', pasos)
+        motor.paso('uno')
+        self.assertEqual(motor.obtener('uno')['estado'], 'espera_requisitos')
+        motor.crear('dos', 'Bodega', 'continuo', self.alcance)
+        motor = self.conectar()
+        motor.recuperar()
+        self.assertLess(self.llamadas.index(('Bodega', 'ejemplo-a')),
+                        self.llamadas.index(('Ruta', 'tarea-2')))
+        self.assertEqual(motor.obtener('uno')['estado'], 'finalizada')
+        self.assertEqual(motor.obtener('dos')['estado'], 'finalizada')
+        self.assertCountEqual(self.llamadas, [('Ruta', p['tarea_id']) for p in pasos] +
+                              [('Bodega', p['tarea_id']) for p in self.alcance])
+
     def test_cambio_de_modo_respeta_pausa_revision_e_id_del_envio(self):
         m = self.motor
         m.crear('uno', 'Ruta', 'supervisado', self.alcance)
