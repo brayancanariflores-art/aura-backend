@@ -17,6 +17,8 @@ class IgualdadEnEspacio(unittest.TestCase):
             ('0.1 + 0.2 = 0.3', 'igualdad_comprobada', ('3/10', '3/10')),
             ('−2 × 3 = −6', 'igualdad_comprobada', ('-6', '-6')),
             ('.5 + .25 = .75', 'igualdad_comprobada', ('3/4', '3/4')),
+            ('2.40E−3 × 5e+2 = 1.2', 'igualdad_comprobada', ('6/5', '6/5')),
+            ('.5e-2 = 1/20', 'requiere_revision', ('1/200', '1/20')),
             ('8÷4·3=6', 'igualdad_comprobada', ('6', '6')),
         ):
             with self.subTest(formula=formula):
@@ -38,6 +40,7 @@ class IgualdadEnEspacio(unittest.TestCase):
 
     def test_no_acredita_igualdades_fuera_de_alcance(self):
         for formula in ('x=x', '1/0=x', '1=1/0 trailing', '1=1=1', '2(3)=6', '1 2=12', '2**64=1',
+                        '1e999999999=1', '1e200*1e200=1', '1e+=1', '1 e 2=100',
                         r'\frac{1}{2=0.5', '1+' * 60 + '1=61', '9'*100 + '=1'):
             with self.subTest(formula=formula):
                 self.assertEqual(self.resultado(formula)['estado'], 'presentada')
