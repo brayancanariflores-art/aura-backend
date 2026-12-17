@@ -4,7 +4,9 @@ import re
 from fractions import Fraction
 
 
-TOKEN = re.compile(r'\s+|(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)|\\(?:frac|times|cdot|div)|[-+*/(){}=−×÷·]|.', re.DOTALL)
+LIMITE_EXPRESION = 384
+NUMERO = re.compile(r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE](?P<exponente>[-+−]?[0-9]+))?')
+TOKEN = re.compile(r'\s+|' + NUMERO.pattern + r'|\\(?:frac|times|cdot|div)|[-+*/(){}=−×÷·]|.', re.DOTALL)
 
 
 def operar(operacion, izquierda, derecha):
@@ -18,10 +20,12 @@ def operar(operacion, izquierda, derecha):
 
 def evaluar_aritmetica(texto, *, igualdad):
     """Devuelve los valores de la entrada completa. None por miembro indica división por cero."""
-    if len(texto) > 384 or texto.count('=') != int(igualdad):
+    if len(texto) > LIMITE_EXPRESION or texto.count('=') != int(igualdad):
         return None
     equivalentes = {'−': '-', '×': '*', '÷': '/', '·': '*'}
-    tokens = [equivalentes.get(t, t) for t in TOKEN.findall(texto) if not t.isspace()]
+    lexemas = (m.group() for m in TOKEN.finditer(texto))
+    tokens = [equivalentes.get(t, t) for t in lexemas if not t.isspace()]
+    expansion_disponible = LIMITE_EXPRESION - len(texto)
     if len(tokens) > 96:
         return None
     pendientes = iter(tokens)
@@ -44,6 +48,7 @@ def evaluar_aritmetica(texto, *, igualdad):
         return valor
 
     def factor():
+        nonlocal expansion_disponible
         if actual in ('+', '-'):
             signo = tomar()
             valor = factor()
@@ -53,9 +58,17 @@ def evaluar_aritmetica(texto, *, igualdad):
         if actual == r'\frac':
             tomar()
             return operar(operator.truediv, grupo('{', '}'), grupo('{', '}'))
-        if actual is None or len(actual) > 32 or not re.fullmatch(r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)', actual):
+        if actual is None or len(actual) > 32:
             raise ValueError
-        return Fraction(tomar())
+        numero = NUMERO.fullmatch(actual)
+        if numero is None:
+            raise ValueError
+        if numero['exponente']:
+            # Acota la expansión decimal acumulada antes de construir las fracciones.
+            expansion_disponible -= abs(int(numero['exponente'].replace('−', '-')))
+            if expansion_disponible < 0:
+                raise ValueError
+        return Fraction(tomar().replace('−', '-'))
 
     def producto():
         valor = factor()
