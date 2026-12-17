@@ -668,21 +668,31 @@ def leer_plan_guardado(datos):
     return plan
 
 
-def validar_resultado_con_criterios(bloque, resultado):
-    formato, fuente, reglas = bloque
+def validar_tabla_guardada(bloque, resultado):
+    formato, fuente = bloque[:2]
     lector = resultado.get('herramienta')
-    if (resultado['tipo'] != 'tabla' or not isinstance(lector, str) or lector not in LECTORES_TABLA
-            or (formato and ALIAS.get(formato, formato) != lector)):
-        raise ValueError('Lector de tabla incompatible.')
-    tabla_original = HERRAMIENTAS[lector](fuente.removeprefix('\ufeff'))
-    contrastar_tabla(tabla_original, reglas)
-    comprobaciones = resultado.get('comprobaciones')
-    if (not isinstance(comprobaciones, dict) or comprobaciones.keys() != reglas.keys()
-            or any(type(valor) is not bool for valor in comprobaciones.values())
-            or any(resultado.get(campo) != tabla_original[campo]
-                   for campo in ('cabeceras', 'filas', 'comprobaciones', 'estado'))):
-        raise ValueError('La tabla guardada no corresponde a la fuente y sus criterios.')
-    resultado['detalle'] = tabla_original['detalle']
+    if lector is None and len(bloque) == 2 and admite_criterios(formato):
+        # Las revisiones antiguas pueden carecer del nombre del lector.
+        original = revisar_bloque(formato, fuente)
+        if original['tipo'] != 'tabla':
+            raise ValueError('La fuente no produjo una tabla.')
+    else:
+        if (not isinstance(lector, str) or lector not in LECTORES_TABLA
+                or (formato and ALIAS.get(formato, formato) != lector)):
+            raise ValueError('Lector de tabla incompatible.')
+        original = HERRAMIENTAS[lector](fuente.removeprefix('\ufeff'))
+    if len(bloque) == 3:
+        reglas = bloque[2]
+        contrastar_tabla(original, reglas)
+        comprobaciones = resultado.get('comprobaciones')
+        if (not isinstance(comprobaciones, dict) or any(type(v) is not bool for v in comprobaciones.values())
+                or comprobaciones != original['comprobaciones']):
+            raise ValueError('Los criterios guardados no corresponden a la tabla.')
+    elif 'comprobaciones' in resultado:
+        raise ValueError('No se solicitaron criterios para esta tabla.')
+    if any(resultado.get(campo) != original[campo] for campo in ('tipo', 'estado', 'cabeceras', 'filas')):
+        raise ValueError('La tabla guardada no corresponde a la fuente.')
+    resultado['detalle'] = original['detalle']
 
 
 def leer_resultados_guardados(datos, plan):
@@ -699,12 +709,12 @@ def leer_resultados_guardados(datos, plan):
             for campo in ('tipo', 'estado', 'detalle')
         ):
             raise ConflictoDeEnvio(mensaje)
-        if len(bloque) == 3:
-            if (resultado['tipo'], resultado['estado']) != ('diagnostico', 'requiere_revision'):
-                try:
-                    validar_resultado_con_criterios(bloque, resultado)
-                except (ValueError, csv.Error, RecursionError) as error:
-                    raise ConflictoDeEnvio(mensaje) from error
+        requiere_tabla = len(bloque) == 3 and (resultado['tipo'], resultado['estado']) != ('diagnostico', 'requiere_revision')
+        if requiere_tabla or resultado['tipo'] == 'tabla' or resultado['estado'] == 'estructura_comprobada':
+            try:
+                validar_tabla_guardada(bloque, resultado)
+            except (ValueError, csv.Error, RecursionError) as error:
+                raise ConflictoDeEnvio(mensaje) from error
         elif resultado['estado'] in ('criterios_cumplidos', 'criterios_incumplidos'):
             raise ConflictoDeEnvio(mensaje)
         es_python = bloque[0] in ETIQUETAS_PYTHON

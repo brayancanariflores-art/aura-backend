@@ -1192,6 +1192,28 @@ class ChatPrivado(unittest.TestCase):
                 self.assertEqual(registrado, guardado)
             lector.assert_not_called()
 
+    def test_retomar_tabla_sin_criterios_contrasta_la_fuente(self):
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        self.enterContext(patch.object(self.aura, 'ai_client', None))
+
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+
+        inicial = enviar('Espacio de trabajo\n```csv\nSerie,Valor\nA,3\n```').json()
+        tabla, = inicial['espacio']
+        with sqlite3.connect(Path(carpeta) / 'espacios.sqlite3') as db:
+            for cambios, codigo in (({'detalle': 'Tres filas.'}, 200), ({'filas': [['A', '8']]}, 409),
+                                    ({'comprobaciones': {'filas': True}}, 409)):
+                with self.subTest(cambios=cambios):
+                    db.execute('UPDATE revisiones SET resultados=?', (json.dumps([{**tabla, **cambios}]),))
+                    db.commit()
+                    respuesta = enviar('Retomar espacio de trabajo')
+                    self.assertEqual(respuesta.status_code, codigo)
+                    if codigo == 200:
+                        self.assertEqual(respuesta.json(), inicial)
+
     def test_retomar_python_contrasta_el_diagnostico_con_el_bloque(self):
         carpeta = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
