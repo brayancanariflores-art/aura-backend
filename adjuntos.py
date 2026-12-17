@@ -199,7 +199,7 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
             "Si un signo es ambiguo, declara la interpretación o da las alternativas. Si solo se solicitan "
             "los resultados, omite los pasos.",
             text_format=Soluciones, input=entrada)
-        if getattr(respuesta, "status", None) not in (None, "completed"):
+        if getattr(respuesta, "status", None) != "completed":
             raise HTTPException(502, "La lectura del archivo quedó incompleta. Prueba con un apartado por envío.")
         solucion = respuesta.output_parsed
         if not solucion or not solucion.ejercicios:
@@ -250,9 +250,12 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
         return {"respuesta": "\n\n".join(bloques), "ejercicios": ejercicios}
     respuesta = cliente.responses.create(model=modelo, store=False, max_output_tokens=3200,
                                          instructions=GUIA_CONSULTA, input=entrada)
-    if not respuesta.output_text:
+    if getattr(respuesta, "status", None) != "completed":
+        raise HTTPException(502, "El análisis del archivo no terminó. Conserva el adjunto y vuelve a consultar ese apartado.")
+    texto_final = (respuesta.output_text or "").strip()
+    if not texto_final:
         raise HTTPException(502, "El análisis no devolvió texto.")
-    return {"respuesta": respuesta.output_text}
+    return {"respuesta": texto_final}
 
 
 def formato_imagen(texto):

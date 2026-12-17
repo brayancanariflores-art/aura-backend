@@ -120,24 +120,35 @@ class EdicionAdjuntos(unittest.TestCase):
         class Vision:
             def create(self, **datos):
                 self.entrada = datos["input"][0]["content"]
-                return SimpleNamespace(output_text="Un círculo.")
+                return SimpleNamespace(status="completed", output_text="Un círculo.")
         vision = Vision()
         salida = procesar("image/jpeg", self.datos, "¿Qué ves?", SimpleNamespace(responses=vision), "test", "consultar")
         self.assertEqual(salida, {"respuesta": "Un círculo."})
         self.assertTrue(vision.entrada[0]["image_url"].startswith("data:image/png;base64,"))
 
+    def test_consulta_rechaza_texto_parcial_o_vacio(self):
+        cliente = Mock()
+        for estado, texto in (("incomplete", "Fragmento"), ("failed", "Fragmento"),
+                              (None, "Fragmento"), ("completed", "   ")):
+            with self.subTest(estado=estado):
+                cliente.responses.create.return_value = SimpleNamespace(status=estado, output_text=texto)
+                with self.assertRaises(HTTPException) as fallo:
+                    procesar("image/jpeg", self.datos, "Describe la foto", cliente, "test", "consultar")
+                self.assertEqual(fallo.exception.status_code, 502)
+                self.assertNotIn("Fragmento", fallo.exception.detail)
+
     def test_ejercicios_entregan_cada_resultado_y_conservan_las_pistas(self):
         class Vision:
             def parse(self, **datos):
                 self.consulta = datos
-                return SimpleNamespace(output_parsed=Soluciones(ejercicios=[
+                return SimpleNamespace(status="completed", output_parsed=Soluciones(ejercicios=[
                     Solucion(ejercicio="1", viga=None, fuerzas=None, esquemas=None, desarrollo=Desarrollo(
                         pasos=[Paso(explicacion="Dividimos ambos lados entre dos.", formula=r"x=\frac{6}{2}")],
                         exacto="x=3", aproximacion="", nota="", lectura="Respuesta: x = 3.")),
                     Solucion(ejercicio="2", viga=None, fuerzas=None, esquemas=None, desarrollo=Desarrollo(pasos=[], exacto="", aproximacion="",
                         nota="Falta la longitud de la viga.", lectura="Falta la longitud de la viga."))]))
             def create(self, **datos):
-                return SimpleNamespace(output_text="Identifica los apoyos primero.")
+                return SimpleNamespace(status="completed", output_text="Identifica los apoyos primero.")
         vision = Vision()
         cliente = SimpleNamespace(responses=vision)
         cliente.with_options = lambda **opciones: cliente

@@ -25,7 +25,7 @@ def pide_dibujo_viga(pregunta_normalizada, historial):
 
 
 def responder_con_diagrama(cliente, modelo, historial, pregunta):
-    respuesta = cliente.responses.parse(
+    lectura = cliente.responses.parse(
         model=modelo, store=False, text_format=PedidoViga,
         instructions=(
             "Clasifica la petición ACTUAL. Si pide ver el diagrama de una viga, incluso como "
@@ -42,7 +42,10 @@ def responder_con_diagrama(cliente, modelo, historial, pregunta):
             "o se necesita otro tipo de estructura, usa viga=null y aclaracion en español."
         ),
         input=[*historial, {"role": "user", "content": pregunta}],
-    ).output_parsed
+    )
+    if getattr(lectura, "status", None) != "completed":
+        return {"respuesta": "La lectura del ejercicio quedó incompleta. Vuelve a pedir el diagrama de ese apartado."}
+    respuesta = lectura.output_parsed
     if respuesta is None:
         return {"respuesta": "No pude leer los datos del ejercicio para dibujarlo. ¿Puedes confirmar los apoyos y las cargas?"}
     if not respuesta.corresponde:
