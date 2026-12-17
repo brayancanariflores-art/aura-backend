@@ -85,6 +85,30 @@ class ChatPrivado(unittest.TestCase):
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
 
+    def test_chat_elige_aritmetica_exacta_sin_pedir_un_bloque(self):
+        from espacio_chat import resolver_espacio
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo, \
+             patch.object(self.aura.ai_client.chat.completions, 'stream') as flujo:
+            for texto, progresivo, estado, dato in (
+                ('¿Cuánto es (3/4 − .25) × 6?', True, 'calculada', '3'),
+                ('Verifica esta igualdad: 1/3 + 1/6 = 0.6', False, 'requiere_revision', '3/5'),
+                ('1/10 + 0.2 = .3', True, 'igualdad_comprobada', '3/10'),
+                ('Calcula 1 ÷ (2 − 2)', False, 'requiere_revision', 'división por cero'),
+            ):
+                with self.subTest(texto=texto):
+                    respuesta = self.chat.post('/chat', headers=self.headers, json={
+                        'texto': texto, 'progresivo': progresivo})
+                    respuesta.raise_for_status()
+                    datos = respuesta.json()
+                    bloque, = datos['espacio']
+                    self.assertEqual((bloque['tipo'], bloque['estado']), ('formula', estado))
+                    self.assertIn(dato, datos['respuesta'])
+            modelo.assert_not_called()
+            flujo.assert_not_called()
+        for texto in ('2026-12-18', 'Calcula mi presupuesto del proyecto', 'Verifica si x=2',
+                      'Calcula 2+3 y explica cómo demostrarlo', 'Calcula ' + '1+' * 100 + '1'):
+            self.assertIsNone(resolver_espacio(texto))
+
     def test_corrige_igualdad_en_el_espacio_del_proyecto(self):
         def enviar(texto, **campos):
             respuesta = self.chat.post('/chat', headers=self.headers, json={

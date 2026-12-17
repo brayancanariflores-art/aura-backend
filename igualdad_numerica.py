@@ -1,4 +1,4 @@
-"""Igualdades numéricas cerradas en notación aritmética y LaTeX elemental."""
+"""Expresiones e igualdades numéricas cerradas en notación aritmética y LaTeX elemental."""
 import operator
 import re
 from fractions import Fraction
@@ -16,9 +16,9 @@ def operar(operacion, izquierda, derecha):
         return None
 
 
-def miembros_exactos(texto):
-    """Devuelve los miembros de una igualdad completa; un miembro indefinido vale None."""
-    if len(texto) > 384 or texto.count('=') != 1:
+def evaluar_aritmetica(texto, *, igualdad):
+    """Devuelve los valores de la entrada completa. None por miembro indica división por cero."""
+    if len(texto) > 384 or texto.count('=') != int(igualdad):
         return None
     equivalentes = {'−': '-', '×': '*', '÷': '/', '·': '*'}
     tokens = [equivalentes.get(t, t) for t in TOKEN.findall(texto) if not t.isspace()]
@@ -76,10 +76,16 @@ def miembros_exactos(texto):
 
     try:
         izquierda = suma()
-        exigir('=')
-        derecha = suma()
+        valores = (izquierda,)
+        if igualdad:
+            exigir('=')
+            valores = (izquierda, suma())
         if actual is None:
-            return izquierda, derecha
+            return valores
     except ValueError:
         pass
     return None
+
+
+def miembros_exactos(texto):
+    return evaluar_aritmetica(texto, igualdad=True)
