@@ -1229,6 +1229,10 @@ class ChatPrivado(unittest.TestCase):
         with sqlite3.connect(Path(carpeta) / 'espacios.sqlite3') as db, \
              patch('espacio_chat.comprobar_compilacion') as compilador:
             self.assertEqual(enviar('Retomar espacio de trabajo').json(), inicial)
+            db.execute('UPDATE revisiones SET resultados=? WHERE envio=?',
+                       (json.dumps([{**valido, 'detalle': 'Programa ejecutado con éxito.'}]), envio))
+            db.commit()
+            self.assertEqual(enviar('Retomar espacio de trabajo').json(), inicial)
             for campo, valor in (
                 ('verificacion_codigo', None),
                 ('verificacion_codigo', {'estado': 'sin_verificar', 'ejecutado': False}),
@@ -1236,6 +1240,7 @@ class ChatPrivado(unittest.TestCase):
                 ('fuente', 'otro = 3'),
                 ('tipo', 'formula'),
                 ('estado', 'estructura_comprobada'),
+                ('estado', 'error_sintaxis'),
             ):
                 with self.subTest(campo=campo, valor=valor):
                     db.execute('UPDATE revisiones SET resultados=? WHERE envio=?',

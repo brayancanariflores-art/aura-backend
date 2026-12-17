@@ -44,8 +44,7 @@ def verificar_fragmento(pregunta):
     return comprobar_compilacion(bloque[1])
 
 
-def leer_diagnostico(salida):
-    datos = json.loads(salida)
+def normalizar_diagnostico(datos):
     if isinstance(datos, dict):
         if datos.get("estado") == "compila":
             return {"estado": "compila"}
@@ -63,9 +62,13 @@ def comprobar_compilacion(fuente):
             [sys.executable, "-I", "-S", "-Wignore", str(Path(__file__).resolve())],
             input=fuente.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env={}, timeout=3, check=True)
-        evidencia = leer_diagnostico(proceso.stdout)
+        evidencia = normalizar_diagnostico(json.loads(proceso.stdout))
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         evidencia = {"estado": "sin_verificar"}
+    return respuesta_compilacion(evidencia)
+
+
+def respuesta_compilacion(evidencia):
     estado = evidencia["estado"]
     if estado == "compila":
         texto = "Python compiló el fragmento. Su comportamiento queda sin comprobar."
