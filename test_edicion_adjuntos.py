@@ -152,6 +152,31 @@ class EdicionAdjuntos(unittest.TestCase):
         pista = procesar("image/jpeg", self.datos, "Solo dame una pista para el ejercicio", cliente, "test", "consultar")
         self.assertEqual(pista["respuesta"], "Identifica los apoyos primero.")
 
+    def test_foto_con_apartado_incompleto_conserva_las_otras_soluciones(self):
+        cliente = Mock()
+        lector = cliente.with_options.return_value.responses.parse
+        resuelto = Solucion(ejercicio="B", viga=None, fuerzas=None, esquemas=None,
+                            desarrollo=Desarrollo(pasos=[], exacto="9", aproximacion="", nota="", lectura="Resultado: 9."))
+        pendiente = Solucion(ejercicio="A", viga=None, fuerzas=None, esquemas=None, desarrollo=None)
+        for elementos in ([pendiente, resuelto], [resuelto, pendiente]):
+            with self.subTest(orden=[item.ejercicio for item in elementos]):
+                lector.reset_mock()
+                lector.return_value = SimpleNamespace(status="completed", output_parsed=Soluciones(ejercicios=elementos))
+                salida = procesar("image/jpeg", self.datos, "Resuelve los ejercicios y dibuja diagramas",
+                                  cliente, "test", "consultar")
+                self.assertEqual([r["ejercicio"] for r in salida["ejercicios"]], [item.ejercicio for item in elementos])
+                por_nombre = {r["ejercicio"]: r for r in salida["ejercicios"]}
+                self.assertEqual(por_nombre["B"]["exacto"], "9")
+                self.assertEqual(por_nombre["A"]["exacto"], "")
+                self.assertNotIn("esquemas", por_nombre["A"])
+                self.assertIn("transcribe", por_nombre["A"]["nota"])
+                self.assertIn("Resultado: 9.", salida["respuesta"])
+                lector.assert_called_once()
+        lector.return_value = SimpleNamespace(status="incomplete", output_parsed=Soluciones(ejercicios=[resuelto]))
+        with self.assertRaises(HTTPException) as fallo:
+            procesar("image/jpeg", self.datos, "Resuelve los ejercicios", cliente, "test", "consultar")
+        self.assertEqual(fallo.exception.status_code, 502)
+
     def test_cancelacion_incluso_si_llega_antes_del_trabajo(self):
         orden = uuid4()
         self.assertEqual(cancelar(orden)["estado"], "cancelada")
