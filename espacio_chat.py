@@ -879,7 +879,7 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
 
 
 def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, origen=None, automatica=False, retirar=False):
-    reenvio = False
+    bloques_al_retomar = 0
     # Un registro inmutable identifica el plan. Cada resultado se confirma por separado.
     with closing(sqlite3.connect(ruta, timeout=20)) as db:
         with db:
@@ -893,19 +893,22 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
             if correccion:
                 return corregir_bloque(db, proyecto, mision, *correccion)
             if plan is None:
-                fila = db.execute("""SELECT rowid, plan, envio FROM revisiones
+                fila = db.execute("""SELECT rowid, plan, envio, resultados FROM revisiones
                     WHERE proyecto=? AND mision=? ORDER BY rowid DESC LIMIT 1""",
                     (proyecto, mision)).fetchone()
                 if origen and (fila is None or fila[2] != origen):
                     raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
                 if fila is None:
                     return {'respuesta': 'Todavía no hay una revisión guardada en este espacio.'}
-                revision, guardado, envio = fila
+                revision, guardado, envio, datos_previos = fila
                 if retirar:
                     db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
                                (proyecto, mision, envio))
                     return {'respuesta': 'Recuperación automática desactivada para esta revisión.'}
                 plan = leer_plan_guardado(guardado)
+                if not automatica:
+                    # La decisión expresa cubre los resultados que ya existían al retomar.
+                    bloques_al_retomar = len(leer_resultados_guardados(datos_previos, plan))
             else:
                 datos = json.dumps(plan, ensure_ascii=False)
                 if not envio:
@@ -915,7 +918,6 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                     envio = anterior[0] if anterior and anterior[1] == datos else str(uuid.uuid4())
                 insertada = db.execute("""INSERT INTO revisiones(proyecto,mision,envio,plan) VALUES(?,?,?,?)
                            ON CONFLICT(proyecto,mision,envio) DO NOTHING""", (proyecto,mision,envio,datos)).rowcount
-                reenvio = not insertada
                 if insertada:
                     db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=?', (proyecto, mision))
                     if automatica:
@@ -941,7 +943,7 @@ def espacio_persistente(ruta, proyecto, mision, envio, plan, correccion=None, or
                         raise ConflictoDeEnvio('La revisión cambió. Consulta el estado actual.')
                 if terminada:
                     return respuesta_revision(resultados, str(envio), mision, plan)
-                if (automatica or reenvio) and resultados and resultados[-1]['estado'] == 'sin_verificar':
+                if len(resultados) > bloques_al_retomar and resultados[-1]['estado'] == 'sin_verificar':
                     db.execute('DELETE FROM recuperaciones WHERE proyecto=? AND mision=? AND envio=?',
                                (proyecto, mision, envio))
                     siguiente = len(resultados) + 1
