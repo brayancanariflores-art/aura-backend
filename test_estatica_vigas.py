@@ -56,7 +56,11 @@ class Equilibrio(unittest.TestCase):
         cliente = Mock()
         pedido = PedidoViga(corresponde=True, viga=viga([2, 2], 0, 2, None, puntuales=[(1, 10)]),
                             curvas=False, aclaracion="")
-        cliente.responses.parse.return_value = SimpleNamespace(output_parsed=pedido)
+        cliente.responses.parse.return_value = SimpleNamespace(status="incomplete", output_parsed=pedido)
+        parcial = responder_con_diagrama(cliente, "modelo", historial, pregunta)
+        self.assertNotIn("ejercicios", parcial)
+        self.assertIn("incompleta", parcial["respuesta"])
+        cliente.responses.parse.return_value = SimpleNamespace(status="completed", output_parsed=pedido)
         salida = responder_con_diagrama(cliente, "modelo", historial, pregunta)
         self.assertEqual(cliente.responses.parse.call_args.kwargs["input"], historial + [{"role": "user", "content": pregunta}])
         item, = salida["ejercicios"]
