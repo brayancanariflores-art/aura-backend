@@ -9,7 +9,8 @@ import uuid
 from contextlib import closing
 
 from igualdad_numerica import evaluar_aritmetica, miembros_exactos
-from verificacion_codigo import ETIQUETAS_PYTHON, comprobar_compilacion, leer_bloque_delimitado
+from verificacion_codigo import (ETIQUETAS_PYTHON, comprobar_compilacion, leer_bloque_delimitado,
+                                 normalizar_diagnostico, respuesta_compilacion)
 
 
 ESTADOS_CORREGIBLES = frozenset({'criterios_incumplidos', 'requiere_revision', 'error_sintaxis'})
@@ -718,13 +719,17 @@ def leer_resultados_guardados(datos, plan):
         elif resultado['estado'] in ('criterios_cumplidos', 'criterios_incumplidos'):
             raise ConflictoDeEnvio(mensaje)
         es_python = bloque[0] in ETIQUETAS_PYTHON
-        if resultado['estado'] == 'compila':
+        if resultado['estado'] in ('compila', 'error_sintaxis'):
             evidencia = resultado.get('verificacion_codigo')
+            diagnostico = normalizar_diagnostico(evidencia)
             if (not es_python or resultado['tipo'] != 'codigo' or resultado.get('fuente') != bloque[1]
-                    or not isinstance(evidencia, dict) or evidencia.get('estado') != 'compila'
+                    or diagnostico['estado'] != resultado['estado']
                     or evidencia.get('ejecutado') is not False):
                 raise ConflictoDeEnvio(mensaje)
-        elif es_python and resultado['estado'] not in ('sin_verificar', 'error_sintaxis', 'requiere_revision'):
+            comprobacion = respuesta_compilacion(diagnostico)
+            resultado['detalle'] = comprobacion['respuesta']
+            resultado['verificacion_codigo'] = comprobacion['verificacion_codigo']
+        elif es_python and resultado['estado'] not in ('sin_verificar', 'requiere_revision'):
             raise ConflictoDeEnvio(mensaje)
         if resultado['estado'] == 'igualdad_comprobada' or (
             resultado['tipo'] == 'formula' and resultado['estado'] == 'requiere_revision'
