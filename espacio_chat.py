@@ -437,16 +437,42 @@ def hay_recuperaciones(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recuperaciones'").fetchone()
 
 
+def registro_ocupado(error):
+    codigo = getattr(error, 'sqlite_errorcode', 0)
+    return (codigo & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def reintentar_si_ocupado(operacion, *args, **kwargs):
+    try:
+        return operacion(*args, **kwargs)
+    except sqlite3.OperationalError as error:
+        if not registro_ocupado(error):
+            raise
+    # Cada conexión ya espera a SQLite. El segundo intento abre otra transacción.
+    return operacion(*args, **kwargs)
+
+
+def recuperaciones_pendientes(ruta):
+    with closing(sqlite3.connect(ruta.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        if not hay_recuperaciones(db):
+            return []
+        return db.execute('SELECT proyecto,mision,envio FROM recuperaciones').fetchall()
+
+
 def recuperar_espacios(ruta):
     if not ruta.is_file():
         return
-    with closing(sqlite3.connect(ruta.resolve().as_uri() + '?mode=ro', uri=True)) as db:
-        if not hay_recuperaciones(db):
-            return
-        pendientes = db.execute('SELECT proyecto,mision,envio FROM recuperaciones').fetchall()
+    try:
+        pendientes = reintentar_si_ocupado(recuperaciones_pendientes, ruta)
+    except sqlite3.OperationalError as error:
+        if not registro_ocupado(error):
+            raise
+        logging.getLogger(__name__).warning('La cola de revisiones pendientes sigue ocupada tras el reintento.')
+        return
     for proyecto, mision, envio in pendientes:
         try:
-            espacio_persistente(ruta, proyecto, mision, None, None, origen=envio, automatica=True)
+            reintentar_si_ocupado(espacio_persistente, ruta, proyecto, mision, None, None,
+                                  origen=envio, automatica=True)
         except ConflictoDeEnvio:
             continue
         except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, OSError):

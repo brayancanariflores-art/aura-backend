@@ -81,7 +81,7 @@ if ai_client is None:
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
-from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
+from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, registro_ocupado, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, pide_omitir_busqueda, sin_citas
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
@@ -4217,6 +4217,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                                             automatica=peticion.espacio_recuperacion,
                                             desde_bloque=int(continuacion[2]) if continuacion else None,
                                             retirar=bool(referencia and referencia[1].casefold() == "desactivar recuperación"))
+        except sqlite3.OperationalError as error:
+            if not registro_ocupado(error):
+                raise
+            raise HTTPException(503, 'El espacio de trabajo está ocupado. Reintenta la misma solicitud.',
+                                headers={'Retry-After': '2'}) from None
         except ConflictoDeEnvio as error:
             raise HTTPException(409, str(error)) from error
         except DiagramaInvalido as error:

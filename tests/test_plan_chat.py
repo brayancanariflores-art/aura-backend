@@ -600,6 +600,56 @@ class ChatPrivado(unittest.TestCase):
             espacio_chat.recuperar_espacios(ruta)
         self.assertNotIn('recuperacion_automatica', enviar('Estado del espacio de trabajo').json()['revision_espacio'])
 
+    def test_registro_ocupado_al_retomar_una_revision_autorizada(self):
+        import espacio_chat
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+        ruta = Path(carpeta) / 'espacios.sqlite3'
+        envio = str(uuid.uuid4())
+        campos = {'espacio_proyecto': 'Proyecto Centinela'}
+        revisar = espacio_chat.revisar_bloque
+        def interrumpir(formato, fuente):
+            if formato == 'latex':
+                raise InterruptedError()
+            return revisar(formato, fuente)
+        with patch.object(espacio_chat, 'revisar_bloque', side_effect=interrumpir):
+            with self.assertRaises(InterruptedError):
+                self.chat.post('/chat', headers=self.headers, json={
+                    **campos, 'texto': 'Espacio de trabajo\n```csv\nA,B\n1,2\n```\n```latex\n1=1\n```',
+                    'espacio_envio': envio, 'espacio_recuperacion': True})
+
+        conectar = sqlite3.connect
+        def conexion_rapida(destino, *args, **kwargs):
+            if destino == ruta:
+                kwargs['timeout'] = 0
+            return conectar(destino, *args, **kwargs)
+        with conectar(ruta) as escritor, patch.object(sqlite3, 'connect', side_effect=conexion_rapida):
+            escritor.execute('BEGIN IMMEDIATE')
+            with self.subTest('chat ocupado'):
+                cliente = TestClient(self.aura.app, raise_server_exceptions=False)
+                try:
+                    respuesta = cliente.post('/chat', headers=self.headers, json={
+                        **campos, 'texto': 'Retomar revisión ' + envio})
+                finally:
+                    cliente.close()
+                self.assertEqual(respuesta.status_code, 503)
+                self.assertIn('Retry-After', respuesta.headers)
+            persistir = espacio_chat.espacio_persistente
+            def liberar_al_vencer_la_espera(*args, **kwargs):
+                try:
+                    return persistir(*args, **kwargs)
+                except sqlite3.OperationalError:
+                    escritor.rollback()
+                    raise
+            with patch.object(espacio_chat, 'espacio_persistente', side_effect=liberar_al_vencer_la_espera), \
+                 patch.object(espacio_chat, 'revisar_bloque', wraps=revisar) as lector:
+                espacio_chat.recuperar_espacios(ruta)
+                lector.assert_called_once_with('latex', '1=1\n')
+            self.assertEqual(escritor.execute('SELECT count(*) FROM recuperaciones').fetchone()[0], 0)
+            resultados, = escritor.execute('SELECT resultados FROM revisiones WHERE envio=?', (envio,)).fetchone()
+            self.assertEqual([r['estado'] for r in json.loads(resultados)],
+                             ['estructura_comprobada', 'igualdad_comprobada'])
+
     def test_reintento_pendiente_exige_revision_vigente(self):
         import espacio_chat
         carpeta = self.enterContext(TemporaryDirectory())
