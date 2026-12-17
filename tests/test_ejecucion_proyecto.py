@@ -161,6 +161,27 @@ class EjecucionProyecto(unittest.TestCase):
         self.assertEqual(self.motor.obtener('uno')['evidencias'][0]['motivo'], 'evidencia_invalida')
         self.assertEqual(self.motor.obtener('dos')['estado'], 'finalizada')
 
+    def test_fallo_del_lector_no_interrumpe_otros_proyectos(self):
+        verificar = self.motor.verificar
+        def lector(proyecto, afirmaciones):
+            if proyecto == 'Ruta':
+                raise ValueError('respuesta del lector incorrecta')
+            return verificar(proyecto, afirmaciones)
+        self.motor.verificar = lector
+        self.motor.crear('uno', 'Ruta', 'continuo', self.alcance)
+        self.motor.crear('dos', 'Bodega', 'continuo', self.alcance)
+        self.motor.recuperar()
+        bloqueada = self.motor.obtener('uno')
+        self.assertEqual(bloqueada['estado'], 'bloqueada')
+        self.assertEqual(bloqueada['siguiente'], 0)
+        self.assertEqual(bloqueada['pendientes'], self.alcance)
+        self.assertEqual(bloqueada['evidencias'][-1]['motivo'], 'error_de_lectura')
+        self.assertEqual(self.motor.obtener('dos')['estado'], 'finalizada')
+        self.motor.verificar = verificar
+        self.motor.control('uno', 'reanudar', bloqueada['revision'])
+        self.motor.recuperar()
+        self.assertEqual(self.motor.obtener('uno')['estado'], 'finalizada')
+
     def test_recuperar_solo_anticipa_pasos_con_dependencias_comprobables(self):
         ref = {'revision': 'ejemplo', 'bloque': 1}
         ids = ['bloqueada', 'omitida', 'nula', 'malformada', 'dependiente', 'independiente']

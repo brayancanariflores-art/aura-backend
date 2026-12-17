@@ -1,7 +1,11 @@
 """Ejecuciones durables de comprobaciones locales previamente autorizadas."""
 import json
+import logging
 import sqlite3
 from fastapi import HTTPException
+
+
+logger = logging.getLogger(__name__)
 
 
 class Ejecuciones:
@@ -209,6 +213,11 @@ class Ejecuciones:
             ocupado = (codigo & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
             return {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
                     'motivo': 'registro_ocupado' if ocupado else 'error_de_lectura'}
+        except Exception as error:
+            # Un lector defectuoso no debe interrumpir los demás proyectos ni acreditar este paso.
+            logger.warning('Fallo del lector de evidencias (%s)', type(error).__name__)
+            return {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
+                    'motivo': 'error_de_lectura'}
         invalida = {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None, 'motivo': 'evidencia_invalida'}
         if not isinstance(resultados, list) or len(resultados) != 1 or not isinstance(resultados[0], dict):
             return invalida
