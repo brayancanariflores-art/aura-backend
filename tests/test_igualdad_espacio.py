@@ -58,3 +58,22 @@ class IgualdadEnEspacio(unittest.TestCase):
             with self.subTest(formato=formato, fuente=fuente, cambios=cambios):
                 with self.assertRaises(ConflictoDeEnvio):
                     leer_resultados_guardados(json.dumps([{**resultado, **cambios}]), [[formato, fuente]])
+
+    def test_recuperar_recalcula_el_detalle_y_contrasta_los_fallos(self):
+        for fuente in ('3/2=1.5', '3/2=1', '3/0=1'):
+            with self.subTest(fuente=fuente):
+                original = self.resultado(fuente)
+                guardado = dict(original, detalle='Valor antiguo: 82')
+                plan = [['latex', original['fuente']]]
+                recuperado, = leer_resultados_guardados(json.dumps([guardado]), plan)
+                self.assertEqual(recuperado['detalle'], original['detalle'])
+                for cambio in ({'derecha': '82'}, {'motivo': 'otro'}, {'fuente': '1=1'}):
+                    with self.assertRaises(ConflictoDeEnvio):
+                        leer_resultados_guardados(json.dumps([{**guardado, **cambio}]), plan)
+
+    def test_recuperar_dependencias_distingue_orden_de_ejecucion(self):
+        fuente = 'Preparar -> Revisar'
+        bloque, = resolver_espacio('Espacio de trabajo\n```dependencias\n' + fuente + '\n```')['espacio']
+        datos = json.dumps([dict(bloque, detalle='Se ejecutaron las tareas.')])
+        recuperado, = leer_resultados_guardados(datos, [['dependencias', fuente]])
+        self.assertEqual(recuperado['detalle'], bloque['detalle'])
