@@ -1149,6 +1149,40 @@ class ChatPrivado(unittest.TestCase):
                     self.assertNotIn('revision_espacio', enviar('Estado del espacio de trabajo').json())
             compilador.assert_not_called()
 
+    def test_retomar_tabla_contrasta_las_celdas_y_el_veredicto(self):
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+
+        original = enviar('Espacio de trabajo\n```csv\nSerie,Valor\nA,3\n```\n'
+                          '```criterios-tabla\n{"filas":2}\n```').json()
+        envio = original['revision_espacio']['id']
+        self.assertEqual(enviar('Retomar espacio de trabajo').json(), original)
+        with sqlite3.connect(Path(carpeta) / 'espacios.sqlite3') as db:
+            datos, = db.execute('SELECT resultados FROM revisiones WHERE envio=?', (envio,)).fetchone()
+            tabla, = json.loads(datos)
+            db.execute('UPDATE revisiones SET resultados=? WHERE envio=?',
+                       (json.dumps([{**tabla, 'detalle': 'Cumple todos los criterios.'}]), envio))
+            db.commit()
+            self.assertEqual(enviar('Retomar espacio de trabajo').json(), original)
+            for cambio in (
+                {'estado': 'criterios_cumplidos', 'comprobaciones': {'filas': True}},
+                {'estado': 'estructura_comprobada'},
+                {'comprobaciones': {'filas': 0}},
+                {'filas': [['B', '3']]},
+                {'cabeceras': ['Serie', 'Precio']},
+                {'herramienta': 'python'},
+            ):
+                with self.subTest(cambio=cambio):
+                    db.execute('UPDATE revisiones SET resultados=? WHERE envio=?',
+                               (json.dumps([{**tabla, **cambio}]), envio))
+                    db.commit()
+                    self.assertEqual(enviar('Retomar espacio de trabajo').status_code, 409)
+                    self.assertNotIn('revision_espacio', enviar('Estado del espacio de trabajo').json())
+
     def test_diagrama_guardado_debe_corresponder_a_su_fuente(self):
         carpeta = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))

@@ -614,6 +614,23 @@ def leer_plan_guardado(datos):
     return plan
 
 
+def validar_resultado_con_criterios(bloque, resultado):
+    formato, fuente, reglas = bloque
+    lector = resultado.get('herramienta')
+    if (resultado['tipo'] != 'tabla' or not isinstance(lector, str) or lector not in LECTORES_TABLA
+            or (formato and ALIAS.get(formato, formato) != lector)):
+        raise ValueError('Lector de tabla incompatible.')
+    tabla_original = HERRAMIENTAS[lector](fuente.removeprefix('\ufeff'))
+    contrastar_tabla(tabla_original, reglas)
+    comprobaciones = resultado.get('comprobaciones')
+    if (not isinstance(comprobaciones, dict) or comprobaciones.keys() != reglas.keys()
+            or any(type(valor) is not bool for valor in comprobaciones.values())
+            or any(resultado.get(campo) != tabla_original[campo]
+                   for campo in ('cabeceras', 'filas', 'comprobaciones', 'estado'))):
+        raise ValueError('La tabla guardada no corresponde a la fuente y sus criterios.')
+    resultado['detalle'] = tabla_original['detalle']
+
+
 def leer_resultados_guardados(datos, plan):
     mensaje = 'La evidencia guardada está incompleta o no se puede leer. No se pudo confirmar esta revisión.'
     try:
@@ -627,6 +644,14 @@ def leer_resultados_guardados(datos, plan):
             isinstance(resultado.get(campo), str) and resultado[campo].strip()
             for campo in ('tipo', 'estado', 'detalle')
         ):
+            raise ConflictoDeEnvio(mensaje)
+        if len(bloque) == 3:
+            if (resultado['tipo'], resultado['estado']) != ('diagnostico', 'requiere_revision'):
+                try:
+                    validar_resultado_con_criterios(bloque, resultado)
+                except (ValueError, csv.Error, RecursionError) as error:
+                    raise ConflictoDeEnvio(mensaje) from error
+        elif resultado['estado'] in ('criterios_cumplidos', 'criterios_incumplidos'):
             raise ConflictoDeEnvio(mensaje)
         es_python = bloque[0] in ETIQUETAS_PYTHON
         if resultado['estado'] == 'compila':
