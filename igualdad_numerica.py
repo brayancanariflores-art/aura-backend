@@ -4,7 +4,7 @@ import re
 from fractions import Fraction
 
 
-TOKEN = re.compile(r'\s+|[0-9]+(?:\.[0-9]+)?|\\(?:frac|times|cdot|div)|[-+*/(){}=]|.', re.DOTALL)
+TOKEN = re.compile(r'\s+|(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)|\\(?:frac|times|cdot|div)|[-+*/(){}=−×÷·]|.', re.DOTALL)
 
 
 def operar(operacion, izquierda, derecha):
@@ -20,7 +20,8 @@ def miembros_exactos(texto):
     """Devuelve los miembros de una igualdad completa; un miembro indefinido vale None."""
     if len(texto) > 384 or texto.count('=') != 1:
         return None
-    tokens = [t for t in TOKEN.findall(texto) if not t.isspace()]
+    equivalentes = {'−': '-', '×': '*', '÷': '/', '·': '*'}
+    tokens = [equivalentes.get(t, t) for t in TOKEN.findall(texto) if not t.isspace()]
     if len(tokens) > 96:
         return None
     pendientes = iter(tokens)
@@ -52,7 +53,7 @@ def miembros_exactos(texto):
         if actual == r'\frac':
             tomar()
             return operar(operator.truediv, grupo('{', '}'), grupo('{', '}'))
-        if actual is None or len(actual) > 32 or actual[0] not in '0123456789':
+        if actual is None or len(actual) > 32 or not re.fullmatch(r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)', actual):
             raise ValueError
         return Fraction(tomar())
 
