@@ -968,6 +968,28 @@ class ChatPrivado(unittest.TestCase):
                     if formato == 'jsonl':
                         self.assertIn('línea 1', fallo['detalle'])
 
+    def test_csv_conserva_texto_literal_al_retomar(self):
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        def enviar(texto):
+            respuesta = self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+            respuesta.raise_for_status()
+            return respuesta.json()
+
+        casos = [
+            ("Serie,Valor\nA,'001'\nB,'002'", [["A", "'001'"], ["B", "'002'"]]),
+            ("Serie; Valor\nA; 001\nB;  002", [["A", " 001"], ["B", "  002"]]),
+            ("Serie,Valor\nA,'uno,dos'\nB,tres", [["A", "uno,dos"], ["B", "tres"]]),
+        ]
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            for fuente, filas in casos:
+                with self.subTest(fuente=fuente):
+                    inicial = enviar('Espacio de trabajo\n```csv\n' + fuente + '\n```')
+                    self.assertEqual(inicial['espacio'][0]['filas'], filas)
+                    recibo = inicial['revision_espacio']['id']
+                    self.assertEqual(enviar('Retomar revisión ' + recibo)['espacio'], inicial['espacio'])
+            modelo.assert_not_called()
+
     def test_corrige_fila_csv_cuando_falla_la_deteccion_del_separador(self):
         def enviar(texto, **campos):
             respuesta = self.chat.post('/chat', headers=self.headers, json={

@@ -152,14 +152,24 @@ def separador_de_cabecera(texto):
 
 
 def leer_delimitado(texto, dialecto=None):
-    opciones = {}
-    if dialecto is None:
-        try:
-            dialecto = csv.Sniffer().sniff(texto, delimiters=',;\t')
-        except csv.Error:
-            # Una fila irregular puede impedir la detección aunque la cabecera sea inequívoca.
-            dialecto = 'excel'
-            opciones['delimiter'] = separador_de_cabecera(texto)
+    if dialecto is not None:
+        return tabla_csv(texto, dialecto)
+    try:
+        detectado = csv.Sniffer().sniff(texto, delimiters=',;\t')
+    except csv.Error:
+        # Una fila irregular puede impedir la detección aunque la cabecera sea inequívoca.
+        return tabla_csv(texto, 'excel', delimiter=separador_de_cabecera(texto))
+    try:
+        # El separador varía. Los espacios iniciales y apóstrofos pueden ser datos.
+        return tabla_csv(texto, 'excel', delimiter=detectado.delimiter)
+    except ValueError:
+        if detectado.quotechar == '"' and not detectado.skipinitialspace:
+            raise
+    # Algunos exportadores usan otra convención de comillas para incluir el separador.
+    return tabla_csv(texto, detectado)
+
+
+def tabla_csv(texto, dialecto, **opciones):
     lector = csv.reader(io.StringIO(texto, newline=''), dialecto, strict=True, **opciones)
     try:
         cabeceras = next(lector, [])
