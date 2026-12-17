@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from contextlib import closing
 
-from igualdad_numerica import miembros_exactos
+from igualdad_numerica import evaluar_aritmetica, miembros_exactos
 from verificacion_codigo import ETIQUETAS_PYTHON, comprobar_compilacion, leer_bloque_delimitado
 
 
@@ -426,8 +426,36 @@ def respuesta_bloques(resultados):
             'espacio': resultados}
 
 
+def calculo_del_chat(pregunta):
+    texto = pregunta.strip().removeprefix('¿').removesuffix('?').strip()
+    pedido = re.match(r'(?:(?P<calcular>cu[aá]nto (?:es|da)|calcular?)\b|'
+                      r'(?:verifica|comprueba|valida)(?: (?:esta|la) igualdad)?\b|'
+                      r'es (?:cierto|correcto) que\b)\s*:?\s*', texto, re.I)
+    fuente = texto[pedido.end():] if pedido else texto
+    if '=' in fuente:
+        resultado = presentar_formula(fuente)
+        if resultado['estado'] == 'presentada':
+            return None
+    elif pedido and pedido.group('calcular'):
+        valores = evaluar_aritmetica(fuente, igualdad=False)
+        if valores is None:
+            return None
+        valor, = valores
+        if valor is None:
+            resultado = dict(tipo='formula', fuente=fuente, estado='requiere_revision',
+                             motivo='division_por_cero', detalle='La expresión contiene una división por cero.')
+        else:
+            resultado = dict(tipo='formula', fuente=fuente, estado='calculada', valor=str(valor),
+                             detalle=f'{fuente} = {valor}')
+    else:
+        return None
+    return {'respuesta': resultado['detalle'], 'espacio': [resultado]}
+
+
 def resolver_espacio(pregunta):
     plan = plan_espacio(pregunta)
+    if plan is None:
+        return calculo_del_chat(pregunta)
     if not isinstance(plan, list):
         return plan
     return respuesta_bloques([revisar_bloque(*bloque) for bloque in plan])
