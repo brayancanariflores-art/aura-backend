@@ -15,6 +15,9 @@ class IgualdadEnEspacio(unittest.TestCase):
             (r'\frac{1 + 2}{4} = 0.5 + 0.25', 'igualdad_comprobada', ('3/4', '3/4')),
             (r'-(1 + 2) \times 4 + 1 = -10', 'requiere_revision', ('-11', '-10')),
             ('0.1 + 0.2 = 0.3', 'igualdad_comprobada', ('3/10', '3/10')),
+            ('−2 × 3 = −6', 'igualdad_comprobada', ('-6', '-6')),
+            ('.5 + .25 = .75', 'igualdad_comprobada', ('3/4', '3/4')),
+            ('8÷4·3=6', 'igualdad_comprobada', ('6', '6')),
         ):
             with self.subTest(formula=formula):
                 r = self.resultado(formula)
@@ -24,7 +27,7 @@ class IgualdadEnEspacio(unittest.TestCase):
                 self.assertIn(valores[1], r['detalle'])
 
     def test_division_por_cero_en_igualdades_completas(self):
-        for formula in ('1/0=1', r'1=\frac{2}{3-3}', '0*(1/0)=0', '-(1/0)+1=2', '1/0=2/0'):
+        for formula in ('1/0=1', '1÷0=2', r'1=\frac{2}{3-3}', '0*(1/0)=0', '-(1/0)+1=2', '1/0=2/0'):
             with self.subTest(formula=formula):
                 r = self.resultado(formula)
                 self.assertEqual(r['estado'], 'requiere_revision')
