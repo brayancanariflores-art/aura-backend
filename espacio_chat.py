@@ -74,7 +74,7 @@ def texto_json(valor):
 
 def tabla_de_objetos(registros):
     if not isinstance(registros, list) or not registros or not all(isinstance(r, dict) for r in registros):
-        raise ValueError('Se necesita una lista de objetos JSON.')
+        raise ValueError('Se necesita un objeto JSON o una lista de objetos.')
     claves = list(registros[0])
     if any(r.keys() != registros[0].keys() for r in registros):
         raise ValueError('Los objetos tienen campos distintos.')
@@ -83,7 +83,8 @@ def tabla_de_objetos(registros):
 
 
 def leer_json(texto):
-    return tabla_de_objetos(cargar_datos_json(texto))
+    datos = cargar_datos_json(texto)
+    return tabla_de_objetos([datos] if isinstance(datos, dict) else datos)
 
 
 def leer_jsonl(texto):
@@ -322,11 +323,18 @@ def lector_alternativo(formato, texto):
     lineas = texto.removeprefix('\ufeff').strip().splitlines()
     if not lineas:
         return None
+    if formato != 'json' and lineas[0].startswith('{'):
+        try:
+            leer_json(texto.removeprefix('\ufeff'))
+        except (ValueError, RecursionError):
+            pass
+        else:
+            return 'json'
     if parece_tabla_markdown(lineas):
         candidato = 'markdown'
     elif lineas[0].startswith('['):
         candidato = 'json'
-    elif lineas[0].startswith('{') and all(l.lstrip().startswith('{') for l in lineas if l.strip()):
+    elif len(lineas) > 1 and all(linea.lstrip().startswith('{') for linea in lineas if linea.strip()):
         candidato = 'jsonl'
     elif len(lineas) > 1 and any(sep in lineas[0] and sep in lineas[1] for sep in (',', ';', '\t')):
         if formato == 'tsv' and '\t' in lineas[0]:

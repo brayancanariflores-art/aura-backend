@@ -924,6 +924,31 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(tabla['estado'], 'criterios_cumplidos')
             modelo.assert_not_called()
 
+    def test_registro_json_individual_en_el_espacio(self):
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        def enviar(texto):
+            r = self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+            r.raise_for_status()
+            return r.json()
+
+        registro = '{\n  "Serie": "001",\n  "Medida": 0.12500\n}'
+        def revisar(etiqueta):
+            return enviar(f'Espacio de trabajo\n```{etiqueta}\n{registro}\n```\n'
+                          '```criterios-tabla\n{"columnas":["Serie","Medida"],"filas":1}\n```')
+
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            directo = revisar('')['espacio'][0]
+            self.assertEqual(directo['estado'], 'criterios_cumplidos')
+            self.assertEqual(directo['herramienta'], 'json')
+            self.assertEqual(directo['filas'], [['001', '0.12500']])
+            inicial = revisar('csv')
+            self.assertEqual(inicial['espacio'][0]['lector_sugerido'], 'json')
+            corregida = enviar('Detectar formato del bloque 1 de ' + inicial['revision_espacio']['id'])
+            self.assertEqual(corregida['espacio'][0], directo)
+            self.assertEqual(enviar('Retomar revisión ' + corregida['revision_espacio']['id']), corregida)
+            modelo.assert_not_called()
+
     def test_espacio_diagnostica_unicode_incompleto_y_conserva_pares_validos(self):
         from espacio_chat import leer_criterios
 
