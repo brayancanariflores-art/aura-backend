@@ -199,13 +199,15 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
             "Si un signo es ambiguo, declara la interpretación o da las alternativas. Si solo se solicitan "
             "los resultados, omite los pasos.",
             text_format=Soluciones, input=entrada)
+        if getattr(respuesta, "status", None) not in (None, "completed"):
+            raise HTTPException(502, "La lectura del archivo quedó incompleta. Prueba con un apartado por envío.")
         solucion = respuesta.output_parsed
         if not solucion or not solucion.ejercicios:
             raise HTTPException(502, "No se pudo completar la solución de los ejercicios.")
         bloques = []
         ejercicios = []
         solo_resultado = re.search(r"\b(?:solo|sólo|solamente|únicamente)\s+(?:(?:dame|quiero)\s+)?(?:el |los |la |las )?(?:resultados?|respuestas?)\b|\bsin (?:pasos|procedimiento)\b", peticion, re.I)
-        for item in solucion.ejercicios:
+        for numero, item in enumerate(solucion.ejercicios, 1):
             diagramas = {}
             desarrollo = item.desarrollo
             if item.viga is not None:
@@ -217,7 +219,13 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
             if not desarrollo or not desarrollo.lectura.strip() or not any(
                 valor.strip() for valor in (desarrollo.exacto, desarrollo.aproximacion, desarrollo.nota)
             ):
-                raise HTTPException(502, "Faltó el resultado o el dato necesario para completar un ejercicio.")
+                titulo = item.ejercicio.strip() or f"Apartado {numero}"
+                motivo = desarrollo.nota.strip() if desarrollo else ""
+                nota = (f"{motivo or 'No pude completar este apartado.'} "
+                        "Envía un recorte legible o transcribe el enunciado y sus datos.")
+                ejercicios.append({"ejercicio": titulo, "pasos": [], "exacto": "", "aproximacion": "", "nota": nota})
+                bloques.append(f"{titulo}\n{nota}")
+                continue
             if solo_resultado:
                 desarrollo = desarrollo.model_copy(update={"pasos": []})
             esquemas = [
