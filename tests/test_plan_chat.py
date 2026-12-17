@@ -660,6 +660,29 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual([r['estado'] for r in final['espacio']],
                          ['estructura_comprobada', 'sin_verificar', 'presentada'])
 
+    def test_retomar_se_detiene_ante_otro_bloque_inconcluso(self):
+        import espacio_chat
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
+        def enviar(texto, **campos):
+            respuesta = self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela', **campos})
+            respuesta.raise_for_status()
+            return respuesta.json()
+
+        plan = 'Espacio de trabajo\n```python\nx = 1\n```\n```python\ny = 2\n```\n```latex\n1=1\n```'
+        fallo = {'tipo': 'codigo', 'estado': 'sin_verificar', 'detalle': 'Tiempo agotado.'}
+        with patch.dict(espacio_chat.HERRAMIENTAS, python=lambda _: fallo):
+            parcial = enviar(plan, espacio_recuperacion=True, espacio_envio=str(uuid.uuid4()))
+            origen = parcial['revision_espacio']['id']
+            orden = 'Retomar revisión ' + origen
+            with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as lector:
+                segunda = enviar(orden)
+                self.assertEqual(segunda['revision_espacio'].get('bloque'), 3)
+                lector.assert_called_once_with('python', 'y = 2\n')
+            final = enviar(orden)
+        self.assertEqual([r['estado'] for r in final['espacio']],
+                         ['sin_verificar', 'sin_verificar', 'igualdad_comprobada'])
+
     def test_decision_de_continuidad_vinculada_a_la_revision(self):
         import espacio_chat
         carpeta = self.enterContext(TemporaryDirectory())
