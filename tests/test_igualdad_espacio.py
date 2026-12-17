@@ -1,7 +1,8 @@
 """Resultados aritméticos que el espacio de trabajo puede acreditar localmente."""
+import json
 import unittest
 
-from espacio_chat import resolver_espacio
+from espacio_chat import ConflictoDeEnvio, leer_resultados_guardados, resolver_espacio
 
 
 class IgualdadEnEspacio(unittest.TestCase):
@@ -37,3 +38,20 @@ class IgualdadEnEspacio(unittest.TestCase):
                         r'\frac{1}{2=0.5', '1+' * 60 + '1=61', '9'*100 + '=1'):
             with self.subTest(formula=formula):
                 self.assertEqual(self.resultado(formula)['estado'], 'presentada')
+
+    def test_evidencia_recuperada_corresponde_al_bloque(self):
+        resultado = self.resultado('1/4 + 1/4 = 0.5')
+        formula = resultado['fuente']
+        for formato in ('tex', 'latex'):
+            self.assertEqual(leer_resultados_guardados(json.dumps([resultado]), [[formato, formula]]),
+                             [resultado])
+        for formato, fuente, cambios in (
+            ('csv', formula, {}),
+            ('tex', '1/2 = 0.5', {}),
+            ('latex', '1/2 = 1', {'fuente': '1/2 = 1'}),
+            ('latex', formula, {'derecha': '1'}),
+            ('latex', formula, {'tipo': 'tabla'}),
+        ):
+            with self.subTest(formato=formato, fuente=fuente, cambios=cambios):
+                with self.assertRaises(ConflictoDeEnvio):
+                    leer_resultados_guardados(json.dumps([{**resultado, **cambios}]), [[formato, fuente]])
