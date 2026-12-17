@@ -610,6 +610,15 @@ def leer_resultados_guardados(datos, plan):
             for campo in ('tipo', 'estado', 'detalle')
         ):
             raise ConflictoDeEnvio(mensaje)
+        if resultado['estado'] == 'igualdad_comprobada':
+            formato, fuente = bloque[:2]
+            if ALIAS.get(formato, formato) != 'latex' or resultado.get('fuente') != fuente:
+                raise ConflictoDeEnvio(mensaje)
+            esperado = presentar_formula(fuente)
+            if esperado['estado'] != 'igualdad_comprobada' or any(
+                resultado.get(campo) != esperado[campo] for campo in ('tipo', 'izquierda', 'derecha')
+            ):
+                raise ConflictoDeEnvio(mensaje)
         if resultado['estado'] == 'orden_comprobado':
             if bloque[0] != 'dependencias' or resultado['tipo'] != 'dependencias':
                 raise ConflictoDeEnvio(mensaje)
