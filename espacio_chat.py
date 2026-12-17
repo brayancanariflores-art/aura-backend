@@ -7,6 +7,7 @@ import re
 import sqlite3
 import uuid
 from contextlib import closing
+from graphlib import CycleError, TopologicalSorter
 
 from igualdad_numerica import evaluar_aritmetica, miembros_exactos
 from verificacion_codigo import (ETIQUETAS_PYTHON, comprobar_compilacion, leer_bloque_delimitado,
@@ -207,10 +208,11 @@ def presentar_formula(texto):
 def revisar_dependencias(texto):
     """Cada línea es un paso o una relación requisito -> paso."""
     requisitos = {}
-    lineas = [linea.strip() for linea in texto.splitlines() if linea.strip()]
+    origen_relacion = {}
+    lineas = [(numero, linea.strip()) for numero, linea in enumerate(texto.splitlines(), 1) if linea.strip()]
     if not 1 <= len(lineas) <= 64:
         raise ValueError('Incluye entre 1 y 64 líneas de dependencias.')
-    for numero, linea in enumerate(lineas, 1):
+    for numero, linea in lineas:
         pasos = [nombre.strip() for nombre in linea.split('->')]
         if len(pasos) > 2 or any(not nombre or len(nombre) > 80 for nombre in pasos):
             raise ValueError(f'Línea {numero}: indica un paso o una relación A -> B, con hasta 80 caracteres por nombre.')
@@ -220,16 +222,25 @@ def revisar_dependencias(texto):
             raise ValueError('El diagrama admite hasta 32 pasos.')
         if len(pasos) == 2 and pasos[0] not in requisitos[pasos[1]]:
             requisitos[pasos[1]].append(pasos[0])
+            origen_relacion[tuple(pasos)] = numero
+
+    orden = TopologicalSorter(requisitos)
+    try:
+        orden.prepare()
+    except CycleError as error:
+        ciclo = error.args[1]
+        numeros = sorted(origen_relacion[arista] for arista in zip(ciclo, ciclo[1:]))
+        lineas_ciclo = ', '.join(map(str, numeros))
+        mensaje = f'Líneas del ciclo: {lineas_ciclo}.'
+        if len(mensaje) > 180:
+            mensaje = 'Líneas del ciclo: ' + ','.join(map(str, numeros)) + '.'
+        raise ValueError(mensaje) from error
 
     etapas = []
-    ordenados = set()
-    while len(ordenados) < len(requisitos):
-        listos = [paso for paso, previos in requisitos.items()
-                  if paso not in ordenados and all(previo in ordenados for previo in previos)]
-        if not listos:
-            raise ValueError('Hay un ciclo entre los requisitos. Corrige las relaciones circulares.')
-        etapas.append(listos)
-        ordenados.update(listos)
+    while orden.is_active():
+        listos = set(orden.get_ready())
+        etapas.append([paso for paso in requisitos if paso in listos])
+        orden.done(*listos)
     detalle = (f'Dependencias comprobadas: {len(requisitos)} pasos en {len(etapas)} etapas. '
                'El orden propuesto no acredita ejecución.')
     return dict(tipo='dependencias', estado='orden_comprobado', dependencias=requisitos, etapas=etapas,

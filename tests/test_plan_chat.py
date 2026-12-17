@@ -1773,8 +1773,10 @@ class ChatPrivado(unittest.TestCase):
         def enviar(texto):
             return self.chat.post('/chat', headers=self.headers, json={
                 'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'}).json()
-        fallo = enviar('Espacio de trabajo\n```dependencias\nUno -> Dos\nDos -> Uno\n```')
+        fallo = enviar('Espacio de trabajo\n```dependencias\nFinal\n\nTres -> Final\n'
+                       'Uno -> Dos\nDos -> Tres\nTres -> Uno\n```')
         self.assertIn('ciclo', fallo['espacio'][0]['detalle'])
+        self.assertIn('Líneas del ciclo: 4, 5, 6.', fallo['respuesta'])
         estado = enviar('Estado del espacio de trabajo')['revision_espacio']
         self.assertEqual(estado['accion'], 'corregir')
         revisada = enviar('Corregir bloque 1 de ' + estado['id'] +
