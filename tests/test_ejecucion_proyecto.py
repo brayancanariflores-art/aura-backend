@@ -177,6 +177,29 @@ class EjecucionProyecto(unittest.TestCase):
         self.assertEqual(self.motor.obtener('uno')['evidencias'][0]['motivo'], 'evidencia_invalida')
         self.assertEqual(self.motor.obtener('dos')['estado'], 'finalizada')
 
+    def test_paso_con_bloque_exige_resultado_positivo_antes_de_avanzar(self):
+        verificar = self.motor.verificar
+        paso = {**self.alcance[0], 'diagrama': {'bloque': 1, 'revision': 'ejemplo'},
+                'bloque_evidencia': 2}
+        for indice, recibo in enumerate(({}, {'resultado_bloque': 'requiere_revision'},
+                                          {'resultado_bloque': []})):
+            with self.subTest(recibo=recibo):
+                eid = str(indice)
+                def lector(proyecto, afirmaciones):
+                    dato, = verificar(proyecto, afirmaciones)
+                    return [{**dato, **recibo}]
+                self.motor.verificar = lector
+                self.motor.crear(eid, 'Proyecto ' + eid, 'continuo', [paso])
+                self.motor.paso(eid)
+                detalle = self.motor.obtener(eid)
+                self.assertEqual(detalle['estado'], 'bloqueada')
+                self.assertEqual(detalle['pendientes'], [paso])
+                self.assertEqual(detalle['evidencias'][-1]['motivo'], 'evidencia_invalida')
+                recibo['resultado_bloque'] = 'compila'
+                self.motor.control(eid, 'reanudar', detalle['revision'])
+                self.motor.paso(eid)
+                self.assertEqual(self.motor.obtener(eid)['estado'], 'finalizada')
+
     def test_fallo_del_lector_no_interrumpe_otros_proyectos(self):
         verificar = self.motor.verificar
         def lector(proyecto, afirmaciones):
