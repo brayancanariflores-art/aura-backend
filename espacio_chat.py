@@ -628,6 +628,15 @@ def leer_resultados_guardados(datos, plan):
             for campo in ('tipo', 'estado', 'detalle')
         ):
             raise ConflictoDeEnvio(mensaje)
+        es_python = bloque[0] in ETIQUETAS_PYTHON
+        if resultado['estado'] == 'compila':
+            evidencia = resultado.get('verificacion_codigo')
+            if (not es_python or resultado['tipo'] != 'codigo' or resultado.get('fuente') != bloque[1]
+                    or not isinstance(evidencia, dict) or evidencia.get('estado') != 'compila'
+                    or evidencia.get('ejecutado') is not False):
+                raise ConflictoDeEnvio(mensaje)
+        elif es_python and resultado['estado'] not in ('sin_verificar', 'error_sintaxis', 'requiere_revision'):
+            raise ConflictoDeEnvio(mensaje)
         if resultado['estado'] == 'igualdad_comprobada':
             formato, fuente = bloque[:2]
             if ALIAS.get(formato, formato) != 'latex' or resultado.get('fuente') != fuente:

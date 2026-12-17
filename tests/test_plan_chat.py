@@ -775,7 +775,7 @@ class ChatPrivado(unittest.TestCase):
                 'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'}).json()
         entrada = 'Espacio de trabajo\n```python\nx = 1\n```\n```latex\nx^2\n```'
         fallo = {'tipo': 'codigo', 'estado': 'sin_verificar', 'detalle': 'Tiempo agotado.'}
-        correcto = espacio_chat.revisar_python('x = 1')
+        correcto = espacio_chat.revisar_python('x = 2\n')
         self.servicio.entradas.clear()
         for segundo in (fallo, correcto):
             with self.subTest(estado=segundo['estado']), patch.dict(espacio_chat.HERRAMIENTAS,
@@ -1117,6 +1117,37 @@ class ChatPrivado(unittest.TestCase):
                 registrado, = db.execute('SELECT resultados FROM revisiones WHERE envio=?', (envio,)).fetchone()
                 self.assertEqual(registrado, guardado)
             lector.assert_not_called()
+
+    def test_retomar_python_contrasta_el_diagnostico_con_el_bloque(self):
+        carpeta = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(self.aura, 'DATA_DIR', carpeta))
+
+        def enviar(texto):
+            return self.chat.post('/chat', headers=self.headers, json={
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+
+        inicial = enviar('Espacio de trabajo\n```py\nvalor = 3\n```').json()
+        valido, = inicial['espacio']
+        envio = inicial['revision_espacio']['id']
+        self.assertEqual(valido['estado'], 'compila')
+        with sqlite3.connect(Path(carpeta) / 'espacios.sqlite3') as db, \
+             patch('espacio_chat.comprobar_compilacion') as compilador:
+            self.assertEqual(enviar('Retomar espacio de trabajo').json(), inicial)
+            for campo, valor in (
+                ('verificacion_codigo', None),
+                ('verificacion_codigo', {'estado': 'sin_verificar', 'ejecutado': False}),
+                ('verificacion_codigo', {'estado': 'compila', 'ejecutado': True}),
+                ('fuente', 'otro = 3'),
+                ('tipo', 'formula'),
+                ('estado', 'estructura_comprobada'),
+            ):
+                with self.subTest(campo=campo, valor=valor):
+                    db.execute('UPDATE revisiones SET resultados=? WHERE envio=?',
+                               (json.dumps([{**valido, campo: valor}]), envio))
+                    db.commit()
+                    self.assertEqual(enviar('Retomar espacio de trabajo').status_code, 409)
+                    self.assertNotIn('revision_espacio', enviar('Estado del espacio de trabajo').json())
+            compilador.assert_not_called()
 
     def test_diagrama_guardado_debe_corresponder_a_su_fuente(self):
         carpeta = self.enterContext(TemporaryDirectory())
