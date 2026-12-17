@@ -315,9 +315,20 @@ class Ejecuciones:
         self._registrar(db, fila, 'finalizada' if siguiente == len(alcance) else estado,
                         siguiente, 'estado_comprobado', evidencia)
 
+    @staticmethod
+    def _comenzar_escritura(db):
+        # Solo reintentar antes de ejecutar el paso: no duplicar su lector ni evidencia.
+        try:
+            db.execute('BEGIN IMMEDIATE')
+        except sqlite3.OperationalError as error:
+            codigo = getattr(error, 'sqlite_errorcode', 0) or 0
+            if (codigo & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            db.execute('BEGIN IMMEDIATE')
+
     def paso(self, eid):
         with self.conectar() as db:
-            db.execute('BEGIN IMMEDIATE')
+            self._comenzar_escritura(db)
             fila = self._fila(db, eid)
             if fila['estado'] != 'activa':
                 return False
@@ -331,7 +342,7 @@ class Ejecuciones:
     def _comprobar_espera(self, proyecto):
         with self.conectar() as db:
             db.row_factory = sqlite3.Row
-            db.execute('BEGIN IMMEDIATE')
+            self._comenzar_escritura(db)
             fila = db.execute("""SELECT * FROM ejecuciones_proyecto WHERE proyecto=? COLLATE NOCASE
                                  AND modo='continuo' AND estado='espera_requisitos'""", (proyecto,)).fetchone()
             if fila is None:
@@ -385,3 +396,4 @@ class Ejecuciones:
                     raise HTTPException(409, 'Decisión incompatible con el estado actual')
                 self._registrar(db, fila, nuevo, fila['siguiente'], accion, {})
         return self.obtener(eid)
+
