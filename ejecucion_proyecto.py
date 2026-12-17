@@ -354,16 +354,24 @@ class Ejecuciones:
             self.continuar(eid)
 
     def recuperar(self):
+        def recuperar_una(operacion, clave):
+            try:
+                return operacion(clave)
+            except json.JSONDecodeError:
+                # La transacción de este proyecto ya se revirtió. Los demás siguen su turno.
+                logger.warning('Se omitió una ejecución con datos guardados ilegibles durante la recuperación.')
+                return None
+
         with self.conectar() as db:
             esperas = db.execute("SELECT proyecto FROM ejecuciones_proyecto WHERE estado='espera_requisitos'").fetchall()
         for proyecto, in esperas:
-            self._comprobar_espera(proyecto)
+            recuperar_una(self._comprobar_espera, proyecto)
         with self.conectar() as db:
             ids = db.execute("SELECT id FROM ejecuciones_proyecto WHERE estado='activa'").fetchall()
         pendientes = [eid for eid, in ids]
         while pendientes:
             # Una ronda por proyecto deja avanzar a los demás antes de un reintento.
-            pendientes = [eid for eid in pendientes if self.paso(eid)]
+            pendientes = [eid for eid in pendientes if recuperar_una(self.paso, eid)]
 
     def control(self, eid, accion, revision):
         with self.conectar() as db:
