@@ -153,16 +153,29 @@ class Soluciones(BaseModel):
     ejercicios: list[Solucion]
 
 
+def clasificar_peticion_adjunto(texto):
+    """Usa la consulta actual y solo recupera el modo previo para seguimientos breves."""
+    peticion, _, anterior = texto.partition("\nConsulta anterior sobre este archivo:")
+    patron_resolver = (r"\b(?:resu[eé]lv\w*|resol\w+|soluci[oó]n\w*|soluciona\w*|ejercicios?|"
+                       r"problemas? (?:de |matem)|calc[uú]l[ae]\w*|resultados?|ecuaci[oó]n(?:es)?)\b")
+    resolver = bool(re.search(patron_resolver, peticion, re.I))
+    seguimiento = re.fullmatch(
+        r"\s*¿?\s*(?:(?:y|ahora)\s+)?(?:(?:el|la)\s+)?"
+        r"(?:(?:apartado|inciso|ejercicio)\s+)?"
+        r"(?:\d{1,3}|[a-z]|primer[oa]?|segund[oa]|tercer[oa]?|cuart[oa]|"
+        r"siguiente|contin[uú]a(?:r|mos)?|sigue)\s*[.?!]*\s*", peticion, re.I)
+    if not resolver and seguimiento and anterior:
+        resolver = bool(re.search(patron_resolver, anterior, re.I))
+    solo_lectura = bool(re.search(r"\b(?:pistas?|traduce|transcribe|qu[eé] dice|sin (?:resolver|dar\w* (?:la|el) (?:resultado|respuesta))|"
+                                   r"no (?:me )?(?:lo resuelvas|resuelvas|digas|des|desveles))\b", peticion, re.I))
+    diagramar = bool(re.search(r"\b(?:diagramas?|gr[áa]fic[ao]s?|cuerpo libre|dcl|cortante|flector)\b", peticion, re.I))
+    omite_diagramas = bool(re.search(r"\b(?:sin (?:diagramas?|gr[áa]fic[ao]s?)|no (?:dibujes|muestres|incluyas) (?:diagramas?|gr[áa]fic[ao]s?))\b", peticion, re.I))
+    return peticion, resolver, solo_lectura, diagramar and not omite_diagramas, omite_diagramas
+
+
 def consultar_adjunto(cliente, modelo, contenido, texto):
     entrada = [{"role": "user", "content": [contenido, {"type": "input_text", "text": texto}]}]
-    resolver = re.search(r"\b(?:resu[eé]lv\w*|resol\w+|soluci[oó]n\w*|soluciona\w*|ejercicios?|"
-                         r"problemas? (?:de |matem)|calc[uú]l[ae]\w*|resultados?|ecuaci[oó]n(?:es)?)\b", texto, re.I)
-    peticion = texto.partition("\nConsulta anterior sobre este archivo:")[0]
-    solo_lectura = re.search(r"\b(?:pistas?|traduce|transcribe|qu[eé] dice|sin (?:resolver|dar\w* (?:la|el) (?:resultado|respuesta))|"
-                             r"no (?:me )?(?:lo resuelvas|resuelvas|digas|des|desveles))\b", peticion, re.I)
-    diagramar = re.search(r"\b(?:diagramas?|gr[áa]fic[ao]s?|cuerpo libre|dcl|cortante|flector)\b", peticion, re.I)
-    if re.search(r"\b(?:sin diagramas|no (?:dibujes|muestres) diagramas)\b", peticion, re.I):
-        diagramar = None
+    peticion, resolver, solo_lectura, diagramar, omite_diagramas = clasificar_peticion_adjunto(texto)
     if (resolver or diagramar) and not solo_lectura:
         modelo_ejercicios = os.environ.get("AURA_MODELO_EJERCICIOS", "gpt-5.4")
         opciones = {"reasoning": {"effort": "medium"}} if modelo_ejercicios.startswith("gpt-5") else {}
@@ -213,6 +226,8 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
             if item.viga is not None:
                 try:
                     desarrollo = desarrollar_viga(item.viga, diagramas)
+                    if omite_diagramas:
+                        diagramas.clear()
                 except ValueError as error:
                     nota = f"No pude verificar el diagrama ({error}). Envía un acercamiento de ese apartado."
                     desarrollo = Desarrollo(pasos=[], exacto="", aproximacion="", nota=nota, lectura=nota)
