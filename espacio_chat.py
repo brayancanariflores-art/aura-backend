@@ -716,15 +716,17 @@ def leer_resultados_guardados(datos, plan):
                 raise ConflictoDeEnvio(mensaje)
         elif es_python and resultado['estado'] not in ('sin_verificar', 'error_sintaxis', 'requiere_revision'):
             raise ConflictoDeEnvio(mensaje)
-        if resultado['estado'] == 'igualdad_comprobada':
+        if resultado['estado'] == 'igualdad_comprobada' or (
+            resultado['tipo'] == 'formula' and resultado['estado'] == 'requiere_revision'
+        ):
             formato, fuente = bloque[:2]
             if ALIAS.get(formato, formato) != 'latex' or resultado.get('fuente') != fuente:
                 raise ConflictoDeEnvio(mensaje)
             esperado = presentar_formula(fuente)
-            if esperado['estado'] != 'igualdad_comprobada' or any(
-                resultado.get(campo) != esperado[campo] for campo in ('tipo', 'izquierda', 'derecha')
-            ):
+            if any(resultado.get(campo) != esperado.get(campo)
+                   for campo in ('tipo', 'estado', 'izquierda', 'derecha', 'motivo')):
                 raise ConflictoDeEnvio(mensaje)
+            resultado['detalle'] = esperado['detalle']
         if resultado['estado'] == 'orden_comprobado':
             if bloque[0] != 'dependencias' or resultado['tipo'] != 'dependencias':
                 raise ConflictoDeEnvio(mensaje)
@@ -734,6 +736,7 @@ def leer_resultados_guardados(datos, plan):
                 raise ConflictoDeEnvio(mensaje) from error
             if any(resultado.get(campo) != esperado[campo] for campo in ('etapas', 'dependencias')):
                 raise ConflictoDeEnvio(mensaje)
+            resultado['detalle'] = esperado['detalle']
     return resultados
 
 
