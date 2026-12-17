@@ -3114,11 +3114,7 @@ def diagnostico_bloqueo_diagrama(conn, proyecto, referencia, tarea_id, bloque_ev
                 r = resultados[bloque_evidencia - 1] if bloque_evidencia <= len(resultados) else {}
                 estado = r.get('estado', 'sin_verificar')
                 datos['resultado_bloque'] = estado
-                if (r.get('tipo'), estado) not in {
-                    ('tabla', 'criterios_cumplidos'), ('tabla', 'estructura_comprobada'),
-                    ('codigo', 'compila'), ('dependencias', 'orden_comprobado'),
-                    ('formula', 'igualdad_comprobada')
-                }:
+                if (r.get('tipo'), estado) not in BLOQUES_VERIFICADOS:
                     datos['motivo'] = 'bloque_sin_evidencia'
             return datos
     bloqueo = {'motivo': 'tarea_sin_vinculo', 'causa_vinculo': motivos[tarea_id]}
@@ -5392,7 +5388,7 @@ def autonomia_inicializar():
 
 autonomia_inicializar()
 
-from ejecucion_proyecto import Ejecuciones
+from ejecucion_proyecto import BLOQUES_VERIFICADOS, Ejecuciones
 
 ejecuciones = Ejecuciones(agente_db, verificar_estados_sqlite)
 

@@ -8,6 +8,13 @@ from fastapi import HTTPException
 logger = logging.getLogger(__name__)
 
 
+BLOQUES_VERIFICADOS = frozenset({
+    ('tabla', 'criterios_cumplidos'), ('tabla', 'estructura_comprobada'),
+    ('codigo', 'compila'), ('dependencias', 'orden_comprobado'), ('formula', 'igualdad_comprobada'),
+})
+ESTADOS_BLOQUE_VERIFICADO = frozenset(estado for _, estado in BLOQUES_VERIFICADOS)
+
+
 class Ejecuciones:
     def __init__(self, conectar, verificar):
         self.conectar = conectar
@@ -234,6 +241,10 @@ class Ejecuciones:
         if observado not in ('pendiente', 'completada'):
             return invalida
         esperado = 'verificada' if observado == afirmacion['estado_afirmado'] else 'contradicha_por_sqlite'
+        if veredicto == 'verificada' and 'bloque_evidencia' in afirmacion:
+            estado_bloque = dato.get('resultado_bloque')
+            if not isinstance(estado_bloque, str) or estado_bloque not in ESTADOS_BLOQUE_VERIFICADO:
+                return invalida
         return dato if veredicto == esperado else invalida
 
     def _evidencia_paso(self, fila, afirmacion, numero=None, pendientes=None, *, dato=None):
