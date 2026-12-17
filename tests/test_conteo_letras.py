@@ -1,0 +1,23 @@
+import unittest
+from conteo_letras import responder_conteo_letras
+
+
+class ConteoLetras(unittest.TestCase):
+    def test_palabras_y_posiciones(self):
+        for pregunta, secuencia, posiciones, total in [
+            ("¿Cuántas r hay en strawberry?", "s – t – r – a – w – b – e – r – r – y", "3, 8, 9", 3),
+            ("¿Cuántas letras a tiene la palabra banana?", "b – a – n – a – n – a", "2, 4, 6", 3),
+            ("Cuántas letras R hay en ferrocarril", "f – e – r – r – o – c – a – r – r – i – l", "3, 4, 8, 9", 4),
+            ("¿Cuántas ñ hay en cañón?", "c – a – ñ – ó – n", "3", 1),
+            ("cuántas a hay en árbol", "á – r – b – o – l", "ninguna", 0),
+            ("how many r's are in strawberry?", "s – t – r – a – w – b – e – r – r – y", "3, 8, 9", 3),
+        ]:
+            with self.subTest(pregunta=pregunta):
+                r = responder_conteo_letras(pregunta)
+                self.assertIsNotNone(r)
+                self.assertIn(secuencia, r)
+                self.assertIn(": " + posiciones + ".", r)
+                self.assertTrue(r.endswith(f"Total: {total}."))
+    def test_no_intercepta_otras_consultas(self):
+        for pregunta in ["Cuántas tareas hay en proyecto", "Cuántas r hay en strawberry y en raspberry", "Cuántas 3 hay en 333", "Cuenta las letras de esta frase"]:
+            self.assertIsNone(responder_conteo_letras(pregunta))
