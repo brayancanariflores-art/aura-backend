@@ -38,10 +38,9 @@ def pedido_fuentes(pregunta):
     return bool(previa or explicita), previa
 
 
-def sin_citas(texto):
+def _limpiar_prosa(texto):
     original = texto
     texto = re.sub(r"(?im)^\s*(?:fuentes?|enlaces?) disponibles?[.!]?\s*$", "", texto)
-    texto = texto.partition(SECCION)[0]
     # Las referencias parentéticas (incluidas las de la captura) se retiran enteras.
     texto = re.sub(r"\(\s*\[[^\]\n]*\]\s*\(\s*" + _URL + r"\s*\)\s*\)", "", texto, flags=re.I)
     # Conserva el significado de un enlace integrado en una oración.
@@ -61,4 +60,31 @@ def sin_citas(texto):
         texto = re.sub(r"[ \t]+([.,;:!?])", r"\1", texto)
         texto = re.sub(r"(?<=\S)[ \t]{2,}", " ", texto)
         texto = re.sub(r"(?m)^\s*(?:[-*]\s*)?(?:fuentes?(?: encontradas)?|referencias?|enlaces?)\s*:\s*$", "", texto)
-    return texto.strip() or "No pude obtener un resumen de esa consulta."
+    return texto
+
+
+_CERCA = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\n]*)", re.M)
+
+
+def sin_citas(texto):
+    partes = []
+    inicio = 0
+    abierta = ""
+    for marca in _CERCA.finditer(texto):
+        cerca, sufijo = marca.groups()
+        if abierta:
+            if cerca.startswith(abierta) and not sufijo.strip():
+                partes.append(texto[inicio:marca.end()])
+                inicio = marca.end()
+                abierta = ""
+        elif cerca[0] != "`" or "`" not in sufijo:
+            prosa, separador, _ = texto[inicio:marca.start()].partition(SECCION)
+            partes.append(_limpiar_prosa(prosa))
+            if separador:
+                break
+            inicio = marca.start()
+            abierta = cerca
+    else:
+        resto = texto[inicio:]
+        partes.append(resto if abierta else _limpiar_prosa(resto.partition(SECCION)[0]))
+    return "".join(partes).strip() or "No pude obtener un resumen de esa consulta."

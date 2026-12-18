@@ -18,6 +18,14 @@ class FuentesChatTest(unittest.TestCase):
         self.assertEqual(sin_citas(f"Lee las [notas del parche]({URL})."), "Lee las notas del parche.")
         self.assertEqual(sin_citas("Respuesta.\nFuente disponible."), "Respuesta.")
 
+    def test_preserva_el_codigo_al_ocultar_las_fuentes(self):
+        for cerca, cierre in (("```", "```"), ("~~~~", "~~~~~")):
+            with self.subTest(cerca=cerca):
+                codigo = (cerca + 'python\nurl = "https://example.test/api"\n'
+                          'nota = """Ejemplo\n\nFuentes encontradas:\n  a  b"""\n' + cierre)
+                texto = "Ejemplo.\n" + codigo + f"\nLee las [notas]({URL})." + SECCION + URL
+                self.assertEqual(sin_citas(texto), "Ejemplo.\n" + codigo + "\nLee las notas.")
+
     def test_intencion(self):
         for orden in ("Pásame el enlace", "¿De dónde lo sacaste?", "¿Me puedes pasar la URL?", "Fuentes, por favor"):
             self.assertEqual(pedido_fuentes(orden), (True, True), orden)
