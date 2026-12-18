@@ -6,7 +6,7 @@ from fractions import Fraction
 
 LIMITE_EXPRESION = 384
 NUMERO = re.compile(r'(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE](?P<exponente>[-+−]?[0-9]+))?')
-TOKEN = re.compile(r'\s+|' + NUMERO.pattern + r'|\\(?:frac|times|cdot|div)|[-+*/(){}=−×÷·]|.', re.DOTALL)
+TOKEN = re.compile(r'\s+|' + NUMERO.pattern + r'|\\(?:frac|times|cdot|div)|[-+*/^(){}=−×÷·]|.', re.DOTALL)
 
 
 def operar(operacion, izquierda, derecha):
@@ -53,6 +53,27 @@ def evaluar_aritmetica(texto, *, igualdad):
             signo = tomar()
             valor = factor()
             return -valor if signo == '-' and valor is not None else valor
+        base = primario()
+        if actual != '^':
+            return base
+        tomar()
+        exponente = grupo('{', '}') if actual == '{' else factor()
+        if exponente is None or base is None:
+            return None
+        if exponente.denominator != 1 or base == exponente == 0:
+            raise ValueError
+        n = exponente.numerator
+        # Reserva el crecimiento antes de elevar, también para potencias anidadas.
+        bits = base.numerator.bit_length() + base.denominator.bit_length()
+        expansion_disponible -= (max(0, abs(n) - 1) * bits + 2) // 3
+        if expansion_disponible < 0:
+            raise ValueError
+        if base == 0 and n < 0:
+            return None
+        return base ** n
+
+    def primario():
+        nonlocal expansion_disponible
         if actual == '(':
             return grupo('(', ')')
         if actual == r'\frac':
