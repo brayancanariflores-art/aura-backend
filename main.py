@@ -4454,6 +4454,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     "identifica supuestos y no inventes valores para completar un enunciado incompleto. "
                     "En ejercicios técnicos presenta datos identificados, método, desarrollo numerado, resultado destacado y comprobación independiente cuando sea posible. "
                     "Si recibes un diagrama, distingue conexiones, nodos, etiquetas, direcciones y polaridades observadas de las inferidas; no inventes detalles ilegibles. "
+                    "Para circuitos eléctricos, identifica primero los nodos y los dos extremos de cada componente; verifica que cada rama en paralelo comparte exactamente ambos nodos y que el dibujo reproduce la topología usada en los cálculos. No dejes componentes flotantes ni cruces ambiguos. Usa un esquema compacto, sin filas vacías ni separaciones artificiales. Si no puedes representar fielmente el circuito, describe sus conexiones por nodos en vez de dibujar un esquema incorrecto. "
                     "Si falta información esencial, pide una aclaración concreta antes de dar un resultado numérico. "
                     "Comprueba sustituyendo el resultado en las ecuaciones originales, revisando signos, unidades y condiciones de contorno según corresponda. "
                     "No afirmes que una comprobación se realizó si no puedes mostrarla. Usa ecuaciones separadas en bloques y diagramas únicamente cuando puedas representarlos fielmente. "
