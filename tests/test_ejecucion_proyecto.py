@@ -250,6 +250,32 @@ class EjecucionProyecto(unittest.TestCase):
         self.assertEqual([e['tarea_id'] for e in resultado['evidencias']], ['bloqueada', 'independiente'])
         self.assertEqual(self.motor.obtener('dos')['estado'], 'finalizada')
 
+    def test_anticipacion_respeta_un_requisito_autorizado_mas_adelante(self):
+        ref = {'revision': 'ejemplo', 'bloque': 1}
+        pasos = [dict(tarea_id=t, estado_afirmado='completada', diagrama=ref)
+                 for t in ('en_espera', 'publicacion', 'revision')]
+        verificar = self.motor.verificar
+
+        def lector(proyecto, afirmaciones):
+            paso, = afirmaciones
+            if paso['tarea_id'] == 'en_espera':
+                return [{**paso, 'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
+                         'motivo': 'requisitos_pendientes',
+                         'requisitos_faltantes': [{'tarea_id': 'insumo', 'estado': 'pendiente'}]}]
+            resultado = verificar(proyecto, afirmaciones)
+            resultado[0]['tareas_previas'] = ['revision'] if paso['tarea_id'] == 'publicacion' else []
+            return resultado
+
+        self.motor.verificar = lector
+        self.motor.crear('uno', 'Ruta', 'continuo', pasos)
+        self.motor.recuperar()
+        primero = self.motor.obtener('uno')
+        self.assertEqual([p['tarea_id'] for p in primero['pendientes']], ['en_espera', 'publicacion'])
+        self.motor.recuperar()
+        final = self.motor.obtener('uno')
+        self.assertEqual(final['estado'], 'espera_requisitos')
+        self.assertEqual([e['tarea_id'] for e in final['evidencias']], ['en_espera', 'revision', 'publicacion'])
+
     def test_supervision_pausa_y_cancelacion_persisten(self):
         m = self.motor
         r = m.crear('dos', 'Ruta', 'supervisado', self.alcance)
