@@ -281,22 +281,24 @@ class Ejecuciones:
         if not diagrama:
             return
         anticipados = self._anticipados(db, fila)
-        pendientes = {alcance[indice]['tarea_id']}
+        # El alcance conserva el orden solicitado, que puede diferir del orden de dependencias.
+        pendientes = {n: paso['tarea_id'] for n, paso in enumerate(alcance, 1)
+                      if n > indice and n not in anticipados}
         for numero, paso in enumerate(alcance[indice + 1:], indice + 2):
-            if numero in anticipados or paso['tarea_id'] in pendientes or paso.get('diagrama') != diagrama:
+            if numero not in pendientes or paso.get('diagrama') != diagrama:
                 continue
-            evidencia = self._evidencia_paso(fila, paso, numero, pendientes)
+            if any(n < numero and tarea == paso['tarea_id'] for n, tarea in pendientes.items()):
+                continue
+            evidencia = self._evidencia_paso(fila, paso, numero, set(pendientes.values()))
             if evidencia is None:
-                pendientes.add(paso['tarea_id'])
                 continue
             if evidencia['veredicto'] == 'verificada':
                 evidencia['durante_espera_del_paso'] = indice + 1
                 self._registrar(db, fila, fila['estado'], indice, 'verificado_durante_espera', evidencia)
+                del pendientes[numero]
                 fila = self._fila(db, fila['id'])
-            else:
-                pendientes.add(paso['tarea_id'])
-                if evidencia.get('motivo') in ('registro_ocupado', 'error_de_lectura', 'diagrama_no_vigente'):
-                    break
+            elif evidencia.get('motivo') in ('registro_ocupado', 'error_de_lectura', 'diagrama_no_vigente'):
+                break
 
     def _comprobar(self, db, fila):
         alcance = self._alcance_vigente(db, fila)
