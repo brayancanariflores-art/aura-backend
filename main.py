@@ -4158,7 +4158,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     consultar = pregunta.casefold() == 'estado del espacio de trabajo'
     planificar = pregunta.casefold() == 'plan revisado del espacio de trabajo'
     orden_correccion = pregunta.partition('\n')[0]
-    bloque = re.fullmatch(r'(Corregir bloque|Detectar formato del bloque|Guardar diagrama|Previsualizar diagrama) ([1-4]) de (r-)?([0-9a-fA-F-]{36})', orden_correccion, re.I)
+    bloque = re.fullmatch(r'(Corregir bloque|Reintentar bloque|Detectar formato del bloque|Guardar diagrama|Previsualizar diagrama) ([1-4]) de (r-)?([0-9a-fA-F-]{36})', orden_correccion, re.I)
     if nombre or peticion.espacio_mision or peticion.espacio_envio or retomar or consultar or planificar or bloque or peticion.espacio_recuperacion:
         proyecto = proyecto_validado(nombre) if nombre else None
         if not proyecto:
@@ -4186,12 +4186,14 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 raise HTTPException(422, "Identificador de revisión inválido")
             # La fuente puede terminar en un tabulador que representa una celda vacía.
             fuente = peticion.texto.lstrip().partition('\n')[2]
-            detectar = bloque[1].casefold().startswith('detectar')
-            if detectar and fuente.strip():
-                raise HTTPException(422, "La detección utiliza el contenido guardado del bloque")
-            if not detectar and not fuente.strip():
+            operacion = bloque[1].casefold()
+            detectar = operacion.startswith('detectar')
+            usar_guardado = detectar or operacion == 'reintentar bloque'
+            if usar_guardado and fuente.strip():
+                raise HTTPException(422, "Esta operación utiliza el contenido guardado del bloque")
+            if not usar_guardado and not fuente.strip():
                 raise HTTPException(422, "Incluye el contenido corregido del bloque")
-            correccion = (origen, int(bloque[2]), None if detectar else fuente, bloque[1].casefold())
+            correccion = (origen, int(bloque[2]), None if usar_guardado else fuente, operacion)
             if bloque[1].casefold() == 'previsualizar diagrama':
                 try:
                     ejecucion = ejecuciones.ultima_del_proyecto(proyecto)

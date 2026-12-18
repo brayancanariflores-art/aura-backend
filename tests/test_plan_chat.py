@@ -892,31 +892,37 @@ class ChatPrivado(unittest.TestCase):
     def test_reintento_expreso_de_un_bloque_inconcluso_conserva_los_demas(self):
         import espacio_chat
         self.enterContext(patch.object(self.aura, 'DATA_DIR', self.enterContext(TemporaryDirectory())))
-        def enviar(texto):
+        def enviar(texto, **campos):
             return self.chat.post('/chat', headers=self.headers, json={
-                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela'})
+                'texto': texto, 'espacio_proyecto': 'Proyecto Centinela', **campos})
 
         fuente = 'x = 1'
         texto = f'Espacio de trabajo\n```csv\nA,B\n1,2\n```\n```python\n{fuente}\n```'
-        with patch.dict(espacio_chat.HERRAMIENTAS, python=lambda _: {
-                'tipo': 'codigo', 'estado': 'sin_verificar', 'detalle': 'Tiempo agotado.'}):
-            inicial = enviar(texto).json()
-        origen = inicial['revision_espacio']['id']
-        guardada = inicial['espacio'][1]['fuente']
-        self.assertEqual(guardada, fuente + '\n')
-        orden = f'Corregir bloque 2 de {origen}\n{guardada}'
-        with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as lector:
-            estado = enviar('Estado del espacio de trabajo').json()['revision_espacio']
-            self.assertEqual((estado.get('accion'), estado.get('bloque')), ('corregir', 2))
-            lector.assert_not_called()
-            respuesta = enviar(orden)
-            respuesta.raise_for_status()
-            final = respuesta.json()
-            self.assertEqual(final['espacio'][0], inicial['espacio'][0])
-            self.assertEqual(final['espacio'][1]['estado'], 'compila')
-            self.assertNotEqual(final['revision_espacio']['id'], origen)
-            self.assertEqual(enviar(orden).json(), final)
-            lector.assert_called_once_with('python', guardada)
+        for usar_guardado in (False, True):
+            with self.subTest(usar_guardado=usar_guardado):
+                with patch.dict(espacio_chat.HERRAMIENTAS, python=lambda _: {
+                        'tipo': 'codigo', 'estado': 'sin_verificar', 'detalle': 'Tiempo agotado.'}):
+                    inicial = enviar(texto, espacio_envio=str(uuid.uuid4())).json()
+                origen = inicial['revision_espacio']['id']
+                guardada = inicial['espacio'][1]['fuente']
+                self.assertEqual(guardada, fuente + '\n')
+                reintento = f'Reintentar bloque 2 de {origen}'
+                orden = reintento if usar_guardado else f'Corregir bloque 2 de {origen}\n{guardada}'
+                self.assertIn(reintento, enviar('Estado del espacio de trabajo').json()['respuesta'])
+                self.assertEqual(enviar(reintento + '\notro = 2').status_code, 422)
+                self.assertEqual(enviar(f'Reintentar bloque 1 de {origen}').status_code, 409)
+                with patch.object(espacio_chat, 'revisar_bloque', wraps=espacio_chat.revisar_bloque) as lector:
+                    estado = enviar('Estado del espacio de trabajo').json()['revision_espacio']
+                    self.assertEqual((estado.get('accion'), estado.get('bloque')), ('corregir', 2))
+                    lector.assert_not_called()
+                    respuesta = enviar(orden)
+                    respuesta.raise_for_status()
+                    final = respuesta.json()
+                    self.assertEqual(final['espacio'][0], inicial['espacio'][0])
+                    self.assertEqual(final['espacio'][1]['estado'], 'compila')
+                    self.assertNotEqual(final['revision_espacio']['id'], origen)
+                    self.assertEqual(enviar(orden).json(), final)
+                    lector.assert_called_once_with('python', guardada)
 
     def test_relectura_conjunta_recalcula_pendientes(self):
         import espacio_chat
