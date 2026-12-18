@@ -858,7 +858,7 @@ def estado_del_espacio(ruta, proyecto, mision='', *, leer_tareas=None, mostrar_n
         elif sin_verificar:
             bloque = sin_verificar[0]
             decision = {'accion': 'corregir', 'bloque': bloque}
-            pasos.append(f'Siguiente paso: vuelve a comprobar el bloque {bloque} cuando la herramienta esté disponible. Puedes usar el contenido guardado.')
+            pasos.append(f'Siguiente paso: vuelve a comprobar el bloque {bloque} cuando la herramienta esté disponible. Usa «Reintentar bloque {bloque} de {envio}».')
         else:
             pasos.append('La revisión local terminó. El alcance de cada comprobación figura arriba.')
         if sin_verificar:
@@ -970,6 +970,9 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
     identidad = [origen, numero, fuente]
     editar_diagrama = operacion == 'guardar diagrama'
     previa = operacion == 'previsualizar diagrama'
+    reintentar = operacion == 'reintentar bloque'
+    if reintentar:
+        identidad.append('reintentar')
     if editar_diagrama:
         identidad.append('guardar_diagrama')
     destino = 'r-' + str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(identidad, ensure_ascii=False)))
@@ -995,7 +998,10 @@ def corregir_bloque(db, proyecto, mision, origen, numero, fuente, operacion=None
                 return respuesta_revision(resultados, origen, mision, plan)
         elif resultados[indice]['estado'] not in ESTADOS_EDITABLES:
             raise ConflictoDeEnvio('El bloque elegido ya tiene un resultado sin errores pendientes.')
-        if fuente is None:
+        if reintentar:
+            if resultados[indice]['estado'] != 'sin_verificar':
+                raise ConflictoDeEnvio('Solo puedes reintentar un bloque sin verificar.')
+        elif fuente is None:
             sugerido = lector_alternativo(*plan[indice][:2])
             if resultados[indice]['estado'] != 'requiere_revision' or not sugerido:
                 raise ConflictoDeEnvio('No hay otro lector de tabla aplicable a este bloque.')
