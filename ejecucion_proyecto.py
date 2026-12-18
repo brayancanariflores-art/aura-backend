@@ -15,6 +15,10 @@ BLOQUES_VERIFICADOS = frozenset({
 ESTADOS_BLOQUE_VERIFICADO = frozenset(estado for _, estado in BLOQUES_VERIFICADOS)
 
 
+class AlcanceInvalido(ValueError):
+    """La ejecución guardada no identifica un conjunto válido de pasos o su posición."""
+
+
 class Ejecuciones:
     def __init__(self, conectar, verificar):
         self.conectar = conectar
@@ -301,8 +305,19 @@ class Ejecuciones:
                 break
 
     def _comprobar(self, db, fila):
-        alcance = self._alcance_vigente(db, fila)
+        try:
+            alcance = self._alcance_vigente(db, fila)
+        except (IndexError, KeyError, TypeError) as error:
+            raise AlcanceInvalido('Cambio guardado incompatible con el alcance') from error
+        if not isinstance(alcance, list) or not 1 <= len(alcance) <= 20:
+            raise AlcanceInvalido('Lista de pasos inválida')
+        for paso in alcance:
+            if (not isinstance(paso, dict) or not isinstance(paso.get('tarea_id'), str)
+                    or not paso['tarea_id'].strip() or paso.get('estado_afirmado') not in ('completada', 'pendiente')):
+                raise AlcanceInvalido('Paso guardado incompleto')
         indice = fila['siguiente']
+        if type(indice) is not int or not 0 <= indice < len(alcance):
+            raise AlcanceInvalido('Posición fuera del alcance guardado')
         afirmacion = alcance[indice]
         evidencia = self._evidencia_paso(fila, afirmacion)
         if evidencia.get('motivo') == 'registro_ocupado' and fila['modo'] == 'continuo':
@@ -370,7 +385,7 @@ class Ejecuciones:
         def recuperar_una(operacion, clave):
             try:
                 return operacion(clave)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, AlcanceInvalido):
                 # La transacción de este proyecto ya se revirtió. Los demás siguen su turno.
                 logger.warning('Se omitió una ejecución con datos guardados ilegibles durante la recuperación.')
                 return None

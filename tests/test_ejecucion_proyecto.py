@@ -1,4 +1,5 @@
 """Ejecución con SQLite persistente, sin proveedor ni dispositivo."""
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -42,20 +43,26 @@ class EjecucionProyecto(unittest.TestCase):
             m.crear('uno', 'Otro', 'continuo', self.alcance)
 
     def test_reinicio_aisla_un_alcance_ilegible_en_activa_o_espera(self):
+        casos = [('[', 0), ('[]', 0), ('{}', 0),
+                 (json.dumps([self.alcance[0], {}]), 0),
+                 (json.dumps(self.alcance), -1), (json.dumps(self.alcance), len(self.alcance))]
         for estado in ('activa', 'espera_requisitos'):
-            with self.subTest(estado=estado):
-                sano, dañado = 'sano-' + estado, 'fallo-' + estado
-                self.motor.crear(dañado, dañado, 'continuo', self.alcance)
-                self.motor.crear(sano, sano, 'continuo', self.alcance)
-                with sqlite3.connect(self.db) as db:
-                    db.execute("UPDATE ejecuciones_proyecto SET alcance='[', estado=? WHERE id=?", (estado, dañado))
-                self.conectar().recuperar()
-                self.assertEqual(self.motor.obtener(sano)['estado'], 'finalizada')
-                self.assertEqual([t for p, t in self.llamadas if p == sano], ['ejemplo-a', 'ejemplo-b'])
-                self.assertFalse(any(p == dañado for p, _ in self.llamadas))
-                with sqlite3.connect(self.db) as db:
-                    self.assertEqual(db.execute('SELECT estado,revision,alcance FROM ejecuciones_proyecto WHERE id=?',
-                                                (dañado,)).fetchone(), (estado, 0, '['))
+            for numero, (alcance, siguiente) in enumerate(casos):
+                with self.subTest(estado=estado, caso=numero):
+                    sano, dañado = f'sano-{estado}-{numero}', f'fallo-{estado}-{numero}'
+                    self.motor.crear(dañado, dañado, 'continuo', self.alcance)
+                    self.motor.crear(sano, sano, 'continuo', self.alcance)
+                    with sqlite3.connect(self.db) as db:
+                        db.execute('UPDATE ejecuciones_proyecto SET alcance=?, siguiente=?, estado=? WHERE id=?',
+                                   (alcance, siguiente, estado, dañado))
+                    self.conectar().recuperar()
+                    self.assertEqual(self.motor.obtener(sano)['estado'], 'finalizada')
+                    self.assertEqual([t for p, t in self.llamadas if p == sano], ['ejemplo-a', 'ejemplo-b'])
+                    self.assertFalse(any(p == dañado for p, _ in self.llamadas))
+                    with sqlite3.connect(self.db) as db:
+                        self.assertEqual(db.execute(
+                            'SELECT estado,revision,alcance,siguiente FROM ejecuciones_proyecto WHERE id=?',
+                            (dañado,)).fetchone(), (estado, 0, alcance, siguiente))
 
     def test_reinicio_reparte_los_turnos_al_liberarse_una_espera(self):
         motor = self.motor
