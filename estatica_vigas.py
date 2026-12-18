@@ -101,6 +101,30 @@ def desarrollar_viga(viga, diagramas=None, incluir_curvas=True):
             v, momento = esfuerzos(pos, incluir_nodo)
             return (v if viga.cortante_positivo_hacia_abajo else -v,
                     momento if viga.momento_positivo_antihorario else -momento)
+        def ascii_num(v):
+            return format(float(v), ".8g")
+        def punto(pos):
+            return ascii_num(pos) + " m"
+        filas = ["DCL (ASCII; esquema no a escala)", "o" + "---o" * (len(x)-1),
+                 "Nodos: " + " | ".join(map(punto, x))]
+        for nombre, (pos, valor) in zip(("A", "B"), reacciones):
+            filas.append(f"Apoyo {nombre} @ {punto(pos)}: R={ascii_num(valor)} kN (+ arriba)")
+        for pos, valor in fuerzas:
+            filas.append(f"F @ {punto(pos)}: {ascii_num(valor)} kN (+ abajo)")
+        for pos, valor in pares:
+            filas.append(f"M @ {punto(pos)}: {ascii_num(valor)} kNm (+ antihorario)")
+        for inicio, fin, w0, w1 in tramos:
+            filas.append(f"q [{punto(inicio)}, {punto(fin)}]: {ascii_num(w0)} -> {ascii_num(w1)} kN/m (+ abajo)")
+        if c is not None:
+            filas.append(f"Corte @ {punto(c)}: V={ascii_num(cortante)} kN; M={ascii_num(flector)} kNm (convencion base)")
+        diagramas["cuerpo_ascii"] = "\n".join(filas)
+        if incluir_curvas:
+            filas = ["V (kN) / M (kNm) por nodo; valores laterales", "x (m) | V- | V+ | M- | M+"]
+            for pos in x:
+                vi, mi = seccion(pos, False)
+                vd, md = seccion(pos, True)
+                filas.append(" | ".join(map(ascii_num, (pos, vi, vd, mi, md))))
+            diagramas["curvas_ascii"] = "\n".join(filas)
         diagramas["cuerpo"] = dibujar_viga(x, c, reacciones, fuerzas, pares, tramos, cortante, flector)
         if incluir_curvas:
             diagramas["curvas"] = dibujar_curvas(x, c, seccion)
