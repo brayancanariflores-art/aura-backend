@@ -93,6 +93,9 @@ class ChatPrivado(unittest.TestCase):
                 ('¿Cuánto es (3/4 − .25) × 6?', True, 'calculada', '3'),
                 ('Verifica esta igualdad: 1/3 + 1/6 = 0.6', False, 'requiere_revision', '3/5'),
                 ('1/10 + 0.2 = .3', True, 'igualdad_comprobada', '3/10'),
+                ('Calcula -2^2 + (1/2)^{-3}', True, 'calculada', '= 4'),
+                ('Comprueba 2^3^2 = 512', False, 'igualdad_comprobada', '512'),
+                ('Calcula 0^(-2)', False, 'requiere_revision', 'división por cero'),
                 ('Calcula 1 ÷ (2 − 2)', False, 'requiere_revision', 'división por cero'),
             ):
                 with self.subTest(texto=texto):
@@ -105,7 +108,7 @@ class ChatPrivado(unittest.TestCase):
                     self.assertIn(dato, datos['respuesta'])
             modelo.assert_not_called()
             flujo.assert_not_called()
-        for texto in ('2026-12-18', 'Calcula mi presupuesto del proyecto', 'Verifica si x=2',
+        for texto in ('Calcula 2^(1/2)', 'Calcula 2^2^999', 'Calcula 0^0', '2026-12-18', 'Calcula mi presupuesto del proyecto', 'Verifica si x=2',
                       'Calcula 2+3 y explica cómo demostrarlo', 'Calcula ' + '1+' * 100 + '1'):
             self.assertIsNone(resolver_espacio(texto))
 
