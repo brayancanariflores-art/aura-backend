@@ -65,7 +65,11 @@ class Equilibrio(unittest.TestCase):
         self.assertEqual(cliente.responses.parse.call_args.kwargs["input"], historial + [{"role": "user", "content": pregunta}])
         item, = salida["ejercicios"]
         self.assertTrue(item["soloDiagramas"])
-        self.assertEqual(set(item["diagramas"]), {"cuerpo"})
+        self.assertEqual(set(item["diagramas"]), {"cuerpo", "cuerpo_ascii"})
+        texto = item["diagramas"]["cuerpo_ascii"].splitlines()
+        self.assertIn("Apoyo A @ 0 m: R=5 kN (+ arriba)", texto)
+        self.assertIn("Apoyo B @ 4 m: R=5 kN (+ arriba)", texto)
+        self.assertIn("F @ 2 m: 10 kN (+ abajo)", texto)
         etiquetas = list(ElementTree.fromstring(item["diagramas"]["cuerpo"]).itertext())
         self.assertIn("10 kN", etiquetas)
         self.assertIn("A: 5 kN", etiquetas)
