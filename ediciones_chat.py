@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,8 @@ from pathlib import Path
 from uuid import UUID
 
 from fastapi import HTTPException
-from fastapi.responses import Response
+from fastapi.responses import Response, FileResponse
+from starlette.background import BackgroundTask
 
 
 def identificador(valor):
@@ -55,7 +57,10 @@ def ejecutar_edicion(valor, accion, datos=b"", **parametros):
             raise HTTPException(409, "Edición cancelada.")
         carpeta = Path(temporal)
         (carpeta / "pedido").write_text(json.dumps(parametros))
-        (carpeta / "entrada").write_bytes(datos)
+        if isinstance(datos, Path):
+            shutil.move(str(datos), str(carpeta / "entrada"))
+        else:
+            (carpeta / "entrada").write_bytes(datos)
         proceso = subprocess.Popen([sys.executable, __file__, accion, temporal], start_new_session=True,
                                    env={**os.environ, "TMPDIR": temporal})
         try:
@@ -73,6 +78,17 @@ def ejecutar_edicion(valor, accion, datos=b"", **parametros):
             estado = json.loads((carpeta / "estado").read_text())
             if "error" in estado:
                 raise HTTPException(estado["codigo"], estado["error"])
+            if accion == "montaje":
+                fd, resultado = tempfile.mkstemp(prefix="aura-resultado-", suffix=".mp4")
+                os.close(fd)
+                try:
+                    shutil.move(str(carpeta / "salida"), resultado)
+                except Exception:
+                    Path(resultado).unlink(missing_ok=True)
+                    raise
+                return FileResponse(resultado, media_type=estado["tipo"],
+                                    headers={"Cache-Control": "private, no-store"},
+                                    background=BackgroundTask(Path(resultado).unlink, missing_ok=True))
             return Response((carpeta / "salida").read_bytes(), media_type=estado["tipo"],
                             headers={"Cache-Control": "private, no-store"})
         finally:
@@ -98,15 +114,19 @@ def trabajador(accion, carpeta):
             salida = Response(b"")
         elif accion == "montaje":
             from montaje_video import montar_videos
-            salida = montar_videos((carpeta / "entrada").read_bytes(), cliente=cliente, **parametros)
+            montar_videos(carpeta / "entrada", cliente=cliente, destino_final=carpeta / "salida", **parametros)
+            salida = None
         else:
             from adjuntos import generar_diseno, procesar
             if accion == "diseno":
                 salida = generar_diseno(parametros["texto"], cliente)
             else:
                 salida = procesar(datos=(carpeta / "entrada").read_bytes(), cliente=cliente, **parametros)
-        (carpeta / "salida").write_bytes(salida.body)
-        estado = {"tipo": salida.media_type or "application/octet-stream"}
+        if accion == "montaje":
+            estado = {"tipo": "video/mp4"}
+        else:
+            (carpeta / "salida").write_bytes(salida.body)
+            estado = {"tipo": salida.media_type or "application/octet-stream"}
     except HTTPException as error:
         estado = {"error": error.detail, "codigo": error.status_code}
     except Exception as error:

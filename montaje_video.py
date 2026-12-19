@@ -2,6 +2,7 @@
 import math
 import re
 import subprocess
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,8 +13,6 @@ from estudio_medios import ejecutar, ffmpeg
 from montaje_audio import opciones_reel, finalizar_audio
 from plantillas_reel import plantilla_pedida, duracion_fundido
 
-MAX_CLIP = 36 * 1024 * 1024
-MAX_TOTAL = 90 * 1024 * 1024
 FORMATOS = {"video/mp4", "video/quicktime", "video/webm"}
 
 
@@ -23,11 +22,9 @@ def validar_clips(clips):
     total = 0
     for clip in clips:
         if (not isinstance(clip, dict) or clip.get("tipo") not in FORMATOS
-                or type(clip.get("bytes")) is not int or not 0 < clip["bytes"] <= MAX_CLIP):
-            raise HTTPException(422, "Cada clip debe ser MP4, MOV o WebM de hasta 36 MB.")
+                or type(clip.get("bytes")) is not int or not 0 < clip["bytes"]):
+            raise HTTPException(422, "Cada clip debe ser MP4, MOV o WebM y contener datos.")
         total += clip["bytes"]
-    if total > MAX_TOTAL:
-        raise HTTPException(413, "El montaje admite hasta 90 MB entre todos los clips.")
     return total
 
 
@@ -90,8 +87,9 @@ def plan_montaje(texto, infos):
     return orden, duraciones, ancho, alto, duracion_fundido(texto, estilo)
 
 
-def montar_videos(datos, clips, texto, cliente=None):
-    if len(datos) != validar_clips(clips):
+def montar_videos(datos, clips, texto, cliente=None, destino_final=None):
+    es_archivo = isinstance(datos, Path)
+    if (datos.stat().st_size if es_archivo else len(datos)) != validar_clips(clips):
         raise HTTPException(422, "La carga de los videos quedó incompleta.")
     # No se anuncian capacidades todavía no implementadas.
     if re.search(r"\b(?:narraci[oó]n nueva|selecciona las mejores escenas|m[uú]sica comercial|canci[oó]n de)\b", texto, re.I):
@@ -104,7 +102,18 @@ def montar_videos(datos, clips, texto, cliente=None):
         for i, clip in enumerate(clips):
             ruta = raiz / f"clip-{i}"
             siguiente = pos + clip["bytes"]
-            ruta.write_bytes(datos[pos:siguiente])
+            if es_archivo:
+                with datos.open("rb") as origen, ruta.open("wb") as salida:
+                    origen.seek(pos)
+                    pendientes = clip["bytes"]
+                    while pendientes:
+                        bloque = origen.read(min(pendientes, 1024 * 1024))
+                        if not bloque:
+                            raise HTTPException(422, "La carga quedó incompleta.")
+                        salida.write(bloque)
+                        pendientes -= len(bloque)
+            else:
+                ruta.write_bytes(datos[pos:siguiente])
             pos = siguiente
             fuentes.append(ruta)
             infos.append(inspeccionar_clip(ruta, clip["tipo"]))
@@ -149,6 +158,7 @@ def montar_videos(datos, clips, texto, cliente=None):
             raise HTTPException(422, "El montaje no produjo un video válido.")
         if con_musica or con_subtitulos:
             destino = finalizar_audio(destino, raiz, cliente, texto, sum(duraciones), con_musica, con_subtitulos)
-        if destino.stat().st_size > MAX_TOTAL:
-            raise HTTPException(413, "El resultado supera 90 MB. Reduce la duración o resolución.")
+        if destino_final is not None:
+            shutil.move(str(destino), str(destino_final))
+            return None
         return Response(destino.read_bytes(), media_type="video/mp4")
