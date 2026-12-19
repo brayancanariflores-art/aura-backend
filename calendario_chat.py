@@ -1,7 +1,7 @@
 """Fechas de calendario para el chat, independientes del idioma del servidor."""
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -49,9 +49,40 @@ def contexto_fecha(ahora):
             "escríbelo en cifras. Aplica este formato también a los feriados. ")
 
 
+_MES = "|".join(MESES)
+_FECHA_H = rf"(\d{{1,2}}) de ({_MES})"
+_HIPOTETICA = re.compile(
+    rf"si (?:el )?{_FECHA_H} de un ano (no bisiesto|bisiesto) "
+    rf"(?:cae|es|fuera) (?:en )?({DIA_SEMANA})[, ]+"
+    rf"(?:en )?que dia(?: de la semana)? (?:caera|cae|sera) (?:el )?{_FECHA_H}"
+    rf"(?: de ese mismo ano| del mismo ano| de ese ano)?[? ]*"
+)
+
+def calendario_hipotetico(consulta):
+    m = _HIPOTETICA.fullmatch(consulta.strip(" ¿?"))
+    if not m:
+        return None
+    d1, mes1, tipo, dia, d2, mes2 = m.groups()
+    # Representative year only supplies month lengths, not the weekday.
+    ano = 2000 if tipo == "bisiesto" else 2001
+    try:
+        inicio = date(ano, MESES.index(mes1) + 1, int(d1))
+        fin = date(ano, MESES.index(mes2) + 1, int(d2))
+    except ValueError:
+        return "Una de las fechas no existe en el tipo de año indicado."
+    diferencia = (fin - inicio).days
+    dias_normalizados = ("lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo")
+    resultado = DIAS[(dias_normalizados.index(dia) + diferencia) % 7]
+    return (f"El {int(d2)} de {mes2} cae en {resultado}. "
+            f"La diferencia entre las fechas es de {diferencia} días "
+            f"(desplazamiento de {diferencia % 7} días módulo 7).")
+
 def respuesta_calendario(normal, ahora):
     """Recibe la pregunta normalizada y solo resuelve consultas completas de calendario."""
     consulta = SALUDO.sub("", normal).removesuffix(" por favor")
+    hipotetica = calendario_hipotetico(consulta)
+    if hipotetica is not None:
+        return hipotetica
     principio = re.match(rf"^({MOMENTO}) ", consulta)
     final = re.search(rf" ({MOMENTO})$", consulta)
     if principio and final:
