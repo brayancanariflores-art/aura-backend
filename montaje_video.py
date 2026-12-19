@@ -120,23 +120,25 @@ def montar_videos(datos, clips, texto, cliente=None, destino_final=None):
         orden, duraciones, ancho, alto, fundidos = plan_montaje(texto, infos)
         estilo = plantilla_pedida(texto)
         argumentos, filtros, salidas = [], [], []
+        # Las transiciones se solapan sin reducir la duración solicitada.
+        solapes = [min(fundidos, duraciones[k]/4, duraciones[k+1]/4)
+                   for k in range(len(duraciones)-1)]
+        usar_transiciones = bool(fundidos and all(f >= 2/30 for f in solapes))
+        transiciones = ("slideleft", "smoothup", "slideright", "fade") if estilo and estilo.nombre == "Eventos" else ("fade",)
         sin_audio = bool(re.search(r"\b(?:sin audio|silencia(?:r|lo)?|quita(?:le)? el audio)\b", texto, re.I))
         if sin_audio:
             con_musica = con_subtitulos = False
         for n, (i, d) in enumerate(zip(orden, duraciones)):
             argumentos += entrada(fuentes[i], clips[i]["tipo"])
-            dur = f"{d:.6f}"
+            ext = solapes[n] if usar_transiciones and n < len(solapes) else 0
+            dur = f"{d+ext:.6f}"
             video = (f"[{n}:v:0]trim=duration={dur},setpts=PTS-STARTPTS,fps=30,"
                      f"scale={ancho}:{alto}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                      f"pad={ancho}:{alto}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p")
+            if usar_transiciones:
+                video += f",tpad=stop_mode=clone:stop_duration={ext:.6f},trim=duration={dur},settb=AVTB"
             if estilo:
                 video += f",eq=contrast={estilo.contraste}:saturation={estilo.saturacion}"
-            if fundidos and d >= 1:
-                f = min(fundidos, d/4)
-                if n:
-                    video += f",fade=t=in:st=0:d={f:.4f}"
-                if n < len(orden)-1:
-                    video += f",fade=t=out:st={d-f:.4f}:d={f:.4f}"
             filtros.append(video+f"[v{n}]")
             if sin_audio or not infos[i][3]:
                 filtros.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={dur},asetpts=PTS-STARTPTS[a{n}]")
@@ -144,10 +146,22 @@ def montar_videos(datos, clips, texto, cliente=None, destino_final=None):
                 filtros.append(f"[{n}:a:0]aresample=48000,aformat=channel_layouts=stereo,"
                                f"apad,atrim=duration={dur},asetpts=PTS-STARTPTS[a{n}]")
             salidas.append(f"[v{n}][a{n}]")
-        filtros.append("".join(salidas)+f"concat=n={len(orden)}:v=1:a=1[outv][outa]")
+        if usar_transiciones:
+            previo_v, previo_a = "v0", "a0"
+            offset = 0.0
+            for k, f in enumerate(solapes):
+                offset += duraciones[k]
+                siguiente_v = "outv" if k == len(solapes)-1 else f"xv{k}"
+                siguiente_a = "outa" if k == len(solapes)-1 else f"xa{k}"
+                efecto = transiciones[k % len(transiciones)]
+                filtros.append(f"[{previo_v}][v{k+1}]xfade=transition={efecto}:duration={f:.6f}:offset={offset:.6f}[{siguiente_v}]")
+                filtros.append(f"[{previo_a}][a{k+1}]acrossfade=d={f:.6f}:c1=tri:c2=tri[{siguiente_a}]")
+                previo_v, previo_a = siguiente_v, siguiente_a
+        else:
+            filtros.append("".join(salidas)+f"concat=n={len(orden)}:v=1:a=1[outv][outa]")
         destino = raiz / "montaje.mp4"
         try:
-            ejecutar(["-v", "error", "-y", *argumentos, "-filter_complex", ";".join(filtros),
+            ejecutar(["-v", "error", "-y", *argumentos, "-filter_complex_threads", "1", "-filter_complex", ";".join(filtros),
                       "-map", "[outv]", "-map", "[outa]", "-c:v", "libx264", "-threads", "2",
                       "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
                       "-c:a", "aac", "-b:a", "160k", "-map_metadata", "-1", "-movflags", "+faststart",
