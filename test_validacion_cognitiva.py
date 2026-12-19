@@ -37,6 +37,29 @@ class ValidacionCognitivaTest(unittest.TestCase):
         self.assertTrue(errores_restricciones("Un niño feliz", otro))
         self.assertFalse(errores_restricciones("Un cielo gris", otro))
 
+    def test_inversion_unicode(self):
+        for palabra, esperada in (("murciélago","ogaléicrum"),("pingüino","oniügnip"),("cañón","nóñac"),("Árbol","lobrÁ")):
+            self.assertEqual(cuenta(f"Escribe la palabra {palabra} completamente al revés, dejando la tilde exactamente en la misma letra"), esperada)
+        self.assertEqual(cuenta("Invierte la palabra café"),"éfac")
+        self.assertIsNone(cuenta("Escribe una oración al revés"))
+
+    def test_posiciones_y_unicidad(self):
+        r = restricciones("Escribe una oración sobre un perro que tenga exactamente siete palabras, donde la cuarta palabra sea azul y ninguna palabra se repita")
+        self.assertEqual(r.posiciones, ((4,"azul"),))
+        self.assertTrue(r.sin_repeticiones)
+        self.assertFalse(errores_restricciones("El perro luce azul bajo aquella luz.",r))
+        self.assertTrue(errores_restricciones("El perro corre feliz llevando su collar azul",r))
+        self.assertTrue(errores_restricciones("El perro luce azul bajo luz luz",r))
+        self.assertTrue(errores_restricciones("El perro luce rojo bajo aquella luz",r))
+        r2 = restricciones("Escribe exactamente cinco palabras, la segunda palabra debe ser verde, sin repetir palabras")
+        self.assertFalse(errores_restricciones("Un verde bosque inspira calma",r2))
+        self.assertTrue(errores_restricciones("Un verde bosque inspira bosque",r2))
+        r3 = restricciones("Escribe exactamente tres palabras, la segunda palabra sea café")
+        self.assertFalse(errores_restricciones("Mi café favorito",r3))
+        self.assertTrue(errores_restricciones("Mi cafe favorito",r3))
+        self.assertTrue(necesita_revision("Ana dice tanto Bruno como yo mentimos"))
+        self.assertTrue(necesita_revision("Explica las causas de la guerra imaginaria"))
+
     def test_revision_premisas(self):
         self.assertTrue(necesita_revision("¿Por qué Colón usó un teléfono satelital en su segundo viaje?"))
         self.assertTrue(necesita_revision("En una carrera normal adelantas al corredor último. ¿En qué posición estás?"))
