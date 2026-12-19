@@ -43,8 +43,17 @@ def pista_original(destino, segundos, energia=False, bpm=None):
         frecuencia = 440*2**((nota-69)/12)
         onda = np.sin(2*np.pi*frecuencia*t)+.15*np.sin(4*np.pi*frecuencia*t)
         audio[primero:primero+n] += .19*envolvente*onda
-        if energia and i%2 == 0:
-            audio[primero:primero+n] += .10*np.sin(2*np.pi*70*t)*np.exp(-22*t)
+        if energia:
+            # Percusión sintetizada propia, con bombo descendente y contratiempo.
+            if i % 2 == 0:
+                audio[primero:primero+n] += .24*np.sin(2*np.pi*(48*t+2.4*(1-np.exp(-30*t))))*np.exp(-16*t)
+            else:
+                ruido = np.random.default_rng(i).standard_normal(n).astype(np.float32)
+                audio[primero:primero+n] += .065*ruido*np.exp(-30*t)
+    rms = float(np.sqrt(np.mean(audio**2)))
+    if rms > 0:
+        audio *= min(5.0, .17/rms)
+    audio = np.tanh(audio*1.2).astype(np.float32)
     fade = min(total//2, int(.5*tasa))
     if fade:
         audio[:fade] *= np.linspace(0,1,fade)
@@ -139,13 +148,17 @@ def finalizar_audio(video, carpeta, cliente, texto, duracion, con_musica, con_su
         estilo = plantilla_pedida(texto)
         energia = estilo.energia if estilo else bool(re.search(r"\b(?:impactante|din[aá]mico|energ[eé]tico|viral)\b",texto,re.I))
         pista_original(pista,duracion,energia,bpm=estilo.bpm if estilo else None)
-        volumen = estilo.volumen_musica if estilo else .16
+        # La pista ya tiene nivel RMS normalizado. Conserva contraste entre estilos,
+        # pero evita que una ganancia de 0.14 y la compresión la vuelvan inaudible.
+        volumen = min(1.0, max(.35, estilo.volumen_musica * 4.5)) if estilo else .72
+        if re.search(r"\b(?:m[uú]sica (?:fuerte|alta|protagonista)|sube (?:el volumen de )?la m[uú]sica)\b", texto, re.I):
+            volumen = 1.0
         entradas += ["-i",str(pista)]
         # La voz original actúa como señal de control: atenúa la música cuando suena.
         filtros = ["-filter_complex",
                    f"[0:a:0]asplit=2[original][control];[1:a:0]volume={volumen}[musica];"
-                   "[musica][control]sidechaincompress=threshold=0.025:ratio=8:attack=30:release=350[base];"
-                   "[original][base]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[outa]"]
+                   "[musica][control]sidechaincompress=threshold=0.10:ratio=2.5:attack=45:release=400[base];"
+                   "[original]volume=0.86[voz];[voz][base]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[outa]"]
     mapas = ["-map","0:v:0","-map","[outa]" if con_musica else "0:a:0",
              "-c:v","copy","-c:a","aac" if con_musica else "copy"]
     if hay_subtitulos:
