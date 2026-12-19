@@ -24,8 +24,19 @@ _CONTEO = re.compile(
 
 _INVERTIR = re.compile(r"""^\s*(?:invierte|escribe\s+al\s+rev[eé]s)\s+(?:["'«“]([^\W\d_]+)["'»”]|la\s+palabra\s+([^\W\d_]+)|la\s+palabra\s+["'«“]([^\W\d_]+)["'»”])\s*[.!]?\s*$""", re.I)
 
+_INVERTIR_LITERAL = re.compile(
+    r"""(?:escribe|invierte|pon)\s+la\s+palabra\s+["'«“]?([^\W\d_]+)["'»”]?"""
+    r"""\s+(?:completamente\s+)?(?:al\s+rev[eé]s|en\s+orden\s+inverso)"""
+    r"""(?:,?\s+(?:conservando|dejando|manteniendo)\s+la\s+tilde(?:\s+exactamente)?\s+en\s+la\s+misma\s+letra)?[.!]?""",
+    re.I,
+)
+
 def responder_conteo_texto(texto):
-    inv = _INVERTIR.fullmatch(normal(texto))
+    texto = normal(texto.strip())
+    literal = _INVERTIR_LITERAL.fullmatch(texto)
+    if literal:
+        return literal[1][::-1]
+    inv = _INVERTIR.fullmatch(texto)
     if inv:
         return (inv[1] or inv[2] or inv[3])[::-1]
     m = _CONTEO.fullmatch(normal(texto))

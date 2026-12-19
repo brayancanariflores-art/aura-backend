@@ -18,6 +18,13 @@ class ConteoLetras(unittest.TestCase):
                 self.assertIn(secuencia, r)
                 self.assertIn(": " + posiciones + ".", r)
                 self.assertTrue(r.endswith(f"Total: {total}."))
+    def test_nombre_de_letra_con_evidencia(self):
+        pregunta = "¿Cuántas veces aparece la letra erre en la palabra ferrocarrilería?"
+        respuesta = responder_conteo_letras(pregunta + " Separa la palabra letra por letra y cuéntalas.")
+        self.assertIn("Posiciones de r: 3, 4, 8, 9, 13.", respuesta)
+        self.assertTrue(respuesta.endswith("Total: 5."))
+        self.assertIsNone(responder_conteo_letras(pregunta + " Después escribe otra frase."))
+
     def test_no_intercepta_otras_consultas(self):
         for pregunta in ["Cuántas tareas hay en proyecto", "Cuántas r hay en strawberry y en raspberry", "Cuántas 3 hay en 333", "Cuenta las letras de esta frase"]:
             self.assertIsNone(responder_conteo_letras(pregunta))
