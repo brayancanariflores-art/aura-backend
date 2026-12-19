@@ -59,7 +59,7 @@ def ejecutar_edicion(valor, accion, datos=b"", **parametros):
         proceso = subprocess.Popen([sys.executable, __file__, accion, temporal], start_new_session=True,
                                    env={**os.environ, "TMPDIR": temporal})
         try:
-            limite = time.monotonic() + (600 if accion == "reel" else 160)
+            limite = time.monotonic() + (600 if accion in {"reel", "montaje"} else 160)
             while proceso.poll() is None:
                 if detener.exists():
                     raise HTTPException(409, "Edición cancelada.")
@@ -96,6 +96,9 @@ def trabajador(accion, carpeta):
             from reels_chat import renderizar_reel
             renderizar_reel(Path(parametros["destino"]), parametros["texto"], cliente, parametros["modelo"])
             salida = Response(b"")
+        elif accion == "montaje":
+            from montaje_video import montar_videos
+            salida = montar_videos((carpeta / "entrada").read_bytes(), **parametros)
         else:
             from adjuntos import generar_diseno, procesar
             if accion == "diseno":
