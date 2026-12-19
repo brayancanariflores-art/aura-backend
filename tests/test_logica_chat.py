@@ -44,6 +44,14 @@ class LogicaChat(unittest.TestCase):
         self.assertEqual(e["estado"], "sin_solucion")
         self.assertEqual(e["objetivo"]["estado"], "indeterminado")
 
+    def test_isla_tres_hablantes(self):
+        q="A dice: Todos nosotros somos mentirosos. B dice: Exactamente uno de nosotros dice la verdad. ¿Quién dice la verdad y quién miente entre A, B y C?"
+        a={"variables":[{"id":i,"significado":i+" dice la verdad"} for i in ("A","B","C")],
+           "premisas":[{"cita":"Todos nosotros somos mentirosos","formula":"equivale(A,y(no(A),no(B),no(C)))"},
+                       {"cita":"Exactamente uno de nosotros dice la verdad","formula":"equivale(B,o(y(A,no(B),no(C)),y(no(A),B,no(C)),y(no(A),no(B),C)))"}]}
+        e=resolver_logica(json.dumps(a),q)["verificacion_logica"]
+        self.assertEqual(e["valores_fijos"],{"A":False,"B":True,"C":False})
+
     def test_limites_y_citas(self):
         for formula in ("__import__('os')", "P.__class__", "lambda: P", "X", "y(P)", "no(" * 20 + "P" + ")" * 20):
             with self.subTest(formula=formula), self.assertRaises(ValueError):
