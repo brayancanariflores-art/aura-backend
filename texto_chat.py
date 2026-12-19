@@ -22,7 +22,12 @@ _CONTEO = re.compile(
     r"""(?:(?:la|el|esta|este)\s+(?:frase|texto|palabra|oraci[oó]n)\s*)?"""
     r"""(?::\s*([^\n]+(?:\n[^\n]+)*)|[«“"'](.+?)[»”"']\s*[?.!]?|(?:(?:la|esta)\s+palabra\s+)?([^\W\d_]+)\s*[?.!]?)\s*$""", re.I | re.S)
 
+_INVERTIR = re.compile(r"""^\s*(?:invierte|escribe\s+al\s+rev[eé]s)\s+(?:["'«“]([^\W\d_]+)["'»”]|la\s+palabra\s+([^\W\d_]+)|la\s+palabra\s+["'«“]([^\W\d_]+)["'»”])\s*[.!]?\s*$""", re.I)
+
 def responder_conteo_texto(texto):
+    inv = _INVERTIR.fullmatch(normal(texto))
+    if inv:
+        return (inv[1] or inv[2] or inv[3])[::-1]
     m = _CONTEO.fullmatch(normal(texto))
     if not m:
         return None
@@ -41,8 +46,8 @@ def responder_conteo_texto(texto):
 # Limit generation validation to explicit creative writing requests.
 _CREAR = re.compile(r"^(?:aura[,: ]+|por favor[,: ]+|puedes\s+|quiero que\s+)*(?:escribe|escribir|redacta|redactar|crea|crear|genera|generar|comp[oó]n|compone|haz|hacer|inventa|dame)\b", re.I)
 _CLASE = re.compile(r"\b(?:frase|oraci[oó]n|p[aá]rrafo|texto|poema|cuento|relato|historia|lipograma|acrostico|acr[oó]stico|noticia ficticia)\b", re.I)
-_PROHIBIDA = re.compile(r"""(?:sin\s+(?:usar\s+|utilizar\s+|incluir\s+|emplear\s+)?(?:la\s+)?letra\s+|(?:prohibid[ao]|evita)\s+(?:usar\s+)?(?:la\s+)?letra\s+)["'«“]?([^\W\d_])["'»”]?(?!\w)""", re.I)
-_EXACTAS = re.compile(r"\b(?:exactamente\s+(\d{1,4})\s+palabras|(?:de|con)\s+(\d{1,4})\s+palabras\s+exactas)\b", re.I)
+_PROHIBIDA = re.compile(r"""(?:sin\s+(?:usar\s+|utilizar\s+|incluir\s+|emplear\s+)?(?:la\s+)?letra\s+|ni\s+(?:la\s+)?letra\s+|(?:prohibid[ao]|evita)\s+(?:usar\s+)?(?:la\s+)?letra\s+)["'«“]?([^\W\d_])["'»”]?(?!\w)""", re.I)
+_EXACTAS = re.compile(r"\b(?:exactamente\s+(\d{1,4})\s+palabras|(?:de|con)\s+(\d{1,4})\s+palabras(?:\s+exactas)?(?!\s+(?:o|como|aproximadamente)))\b", re.I)
 @dataclass(frozen=True)
 class Restriccion:
     prohibidas: tuple
@@ -50,8 +55,8 @@ class Restriccion:
 
     def errores(self, texto):
         # For lipograms, accented variants count as the same base letter.
-        present = set(clave(texto))
-        errores = [f"aparece la letra prohibida {c}" for c in self.prohibidas if clave(c) in present]
+        present = set(clave(normal(texto).casefold().replace('ñ', '\u0001')))
+        errores = [f"aparece la letra prohibida {c}" for c in self.prohibidas if clave(c.replace('ñ', '\u0001')) in present]
         if self.total is not None and len(palabras(texto)) != self.total:
             errores.append(f"se obtuvieron {len(palabras(texto))} palabras; se requieren {self.total}")
         if not texto.strip():
