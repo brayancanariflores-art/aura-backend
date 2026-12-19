@@ -10,11 +10,12 @@ from pathlib import Path
 import numpy as np
 from fastapi import HTTPException
 from estudio_medios import ejecutar
+from plantillas_reel import plantilla_pedida
 
 
 def opciones_reel(texto):
     normal = texto.casefold()
-    reel = bool(re.search(r"\b(?:reels?|redes sociales|tiktok|shorts?)\b", normal))
+    reel = plantilla_pedida(texto) is not None or bool(re.search(r"\b(?:reels?|redes sociales|tiktok|shorts?)\b", normal))
     musica = not re.search(r"\b(?:sin|no (?:pongas|a[nñ]adas|quiero))\s+m[uú]sica\b", normal) and (
         reel or bool(re.search(r"\bm[uú]sica\b", normal)))
     subtitulos = not re.search(r"\b(?:sin|no (?:pongas|a[nñ]adas|quiero))\s+subt[ií]tulos?\b", normal) and (
@@ -22,12 +23,12 @@ def opciones_reel(texto):
     return reel, musica, subtitulos
 
 
-def pista_original(destino, segundos, energia=False):
+def pista_original(destino, segundos, energia=False, bpm=None):
     """Sintetiza un acompañamiento instrumental propio, no imita canciones."""
     tasa = 24000
     total = max(1, int(segundos*tasa))
     audio = np.zeros(total, dtype=np.float32)
-    pulso = 60/(112 if energia else 84)
+    pulso = 60/(bpm or (112 if energia else 84))
     # Acordes originales generados con osciladores; sin muestras de terceros.
     acordes = [(48,55,62,64), (45,52,59,65), (50,57,60,67), (43,55,59,62)]
     for i, inicio in enumerate(np.arange(0, segundos, pulso)):
@@ -135,11 +136,14 @@ def finalizar_audio(video, carpeta, cliente, texto, duracion, con_musica, con_su
     filtros = []
     if con_musica:
         pista = carpeta/"musica-original.wav"
-        pista_original(pista,duracion,bool(re.search(r"\b(?:impactante|din[aá]mico|energ[eé]tico|viral)\b",texto,re.I)))
+        estilo = plantilla_pedida(texto)
+        energia = estilo.energia if estilo else bool(re.search(r"\b(?:impactante|din[aá]mico|energ[eé]tico|viral)\b",texto,re.I))
+        pista_original(pista,duracion,energia,bpm=estilo.bpm if estilo else None)
+        volumen = estilo.volumen_musica if estilo else .16
         entradas += ["-i",str(pista)]
         # La voz original actúa como señal de control: atenúa la música cuando suena.
         filtros = ["-filter_complex",
-                   "[0:a:0]asplit=2[original][control];[1:a:0]volume=0.16[musica];"
+                   f"[0:a:0]asplit=2[original][control];[1:a:0]volume={volumen}[musica];"
                    "[musica][control]sidechaincompress=threshold=0.025:ratio=8:attack=30:release=350[base];"
                    "[original][base]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[outa]"]
     mapas = ["-map","0:v:0","-map","[outa]" if con_musica else "0:a:0",
