@@ -65,15 +65,30 @@ _FUENTES_SOBRE = re.compile(
 _CLASE = re.compile(r"\b(?:frase|oraci[oó]n|p[aá]rrafo|texto|poema|cuento|relato|historia|lipograma|acrostico|acr[oó]stico|noticia ficticia)\b", re.I)
 _PROHIBIDA = re.compile(r"""(?:sin\s+(?:usar\s+|utilizar\s+|incluir\s+|emplear\s+)?(?:la\s+)?letra\s+|ni\s+(?:la\s+)?letra\s+|(?:prohibid[ao]|evita)\s+(?:usar\s+)?(?:la\s+)?letra\s+)["'«“]?([^\W\d_])["'»”]?(?!\w)""", re.I)
 _EXACTAS = re.compile(r"\b(?:exactamente\s+(\d{1,4})\s+palabras|(?:de|con)\s+(\d{1,4})\s+palabras(?:\s+exactas)?(?!\s+(?:o|como|aproximadamente)))\b", re.I)
+def _errores_lipograma(texto, prohibidas):
+    # Comparar formas tipográficas equivalentes y conservar la distinción n/ñ.
+    caracteres = unicodedata.normalize("NFKC", texto).casefold()
+    def letra_base(c):
+        c = unicodedata.normalize("NFKC", c).casefold()
+        return c if c == "ñ" else clave(c)
+
+    presentes = {letra_base(c) for c in caracteres if c.isalpha()}
+    errores = [f"aparece la letra prohibida {c}" for c in prohibidas
+               if letra_base(c) in presentes]
+    if not presentes:
+        errores.append("el lipograma debe contener palabras")
+    if re.search(r"(?<=[^\W\d_])[\d_|¦]+(?=[^\W\d_])", caracteres):
+        errores.append("usa palabras completas sin sustituir letras por cifras o barras")
+    return errores
+
+
 @dataclass(frozen=True)
 class Restriccion:
     prohibidas: tuple
     total: int | None
 
     def errores(self, texto):
-        # For lipograms, accented variants count as the same base letter.
-        present = set(clave(normal(texto).casefold().replace('ñ', '\u0001')))
-        errores = [f"aparece la letra prohibida {c}" for c in self.prohibidas if clave(c.replace('ñ', '\u0001')) in present]
+        errores = _errores_lipograma(texto, self.prohibidas) if self.prohibidas else []
         if self.total is not None and len(palabras(texto)) != self.total:
             errores.append(f"se obtuvieron {len(palabras(texto))} palabras; se requieren {self.total}")
         if not texto.strip():

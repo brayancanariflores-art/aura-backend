@@ -8,6 +8,14 @@ class TextoChat(unittest.TestCase):
         self.assertEqual(responder_conteo_texto("Escribe la palabra pingu\u0308ino al revés"), "oniügnip")
         self.assertIsNone(responder_conteo_texto("Escribe la palabra café al revés y tradúcela"))
 
+    def test_lipograma_rechaza_sustituciones(self):
+        regla = restriccion_creativa("Escribe un texto sin usar la letra a")
+        for texto in ("Un c4mino corto.", "Un c|mino corto.", "Un cａmino corto.", "123 !!!"):
+            with self.subTest(texto=texto):
+                self.assertTrue(regla.errores(texto))
+        self.assertFalse(regla.errores("Llovió 12 minutos."))
+        self.assertFalse(restriccion_creativa("Escribe un texto sin la letra ñ").errores("Nubes grises."))
+
     def test_counts(self):
         for q, n, tipo in [
             ('¿Cuántas palabras hay en "Hoy llueve en casa"?', 4, 'palabras'),
