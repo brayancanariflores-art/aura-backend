@@ -10,14 +10,30 @@ _PATRONES = [
 ]
 
 
+_NOMBRES = {"a":"a","be":"b","ce":"c","de":"d","e":"e","efe":"f","ge":"g","hache":"h","i":"i","jota":"j","ka":"k","ele":"l","eme":"m","ene":"n","eñe":"ñ","o":"o","pe":"p","cu":"q","erre":"r","ere":"r","ese":"s","te":"t","u":"u","uve":"v","doble uve":"w","equis":"x","ye":"y","i griega":"y","zeta":"z"}
+_NOMBRE_LETRA = r"""["'“”‘’«»]?([^\W\d_]{1,12}(?: (?:uve|griega))?)["'“”‘’«»]?"""
+_SEPARACION = re.compile(
+    r"(?<=[?!.])\s*(?:separa(?:r)?(?:\s+la\s+palabra|\s+las\s+letras)?\s+"
+    r"(?:letra\s+por\s+letra|car[aá]cter\s+por\s+car[aá]cter)"
+    r"(?:\s+y\s+(?:cu[eé]ntalas|cu[eé]ntalos|cuenta(?:\s+las\s+letras)?))?[.!?]?)$", re.I)
+_PATRON_NATURAL = re.compile(
+    rf"¿?cu[aá]ntas?\s+veces\s+(?:aparece|se\s+repite|est[aá]|figura)\s+(?:la\s+)?"
+    rf"(?:letra\s+)?{_NOMBRE_LETRA}\s+en\s+(?:(?:la\s+)?palabra\s+)?{_PALABRA}[?!.]?", re.I)
+
+
 def responder_conteo_letras(texto):
     """Atiende preguntas completas; cualquier otra consulta sigue el flujo habitual."""
     texto = unicodedata.normalize("NFC", texto.strip())
-    for patron, ingles in _PATRONES:
+    texto = re.sub(r"^(?:aura[, :]*\s+|por favor[, :]*\s+)", "", texto, flags=re.I)
+    texto = _SEPARACION.sub("", texto)
+    for patron, ingles in [*_PATRONES, (_PATRON_NATURAL, False)]:
         m = patron.fullmatch(texto)
         if not m:
             continue
         letra, palabra = m.groups()
+        letra = _NOMBRES.get(letra.casefold(), letra) if not ingles else letra
+        if len(letra) != 1:
+            return None
         if not letra.isalpha() or not palabra.isalpha():
             return None
         posiciones = [str(i) for i, c in enumerate(palabra, 1) if c.casefold() == letra.casefold()]
