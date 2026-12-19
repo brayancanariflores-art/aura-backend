@@ -92,7 +92,7 @@ def montar_videos(datos, clips, texto, cliente=None):
     if len(datos) != validar_clips(clips):
         raise HTTPException(422, "La carga de los videos quedó incompleta.")
     # No se anuncian capacidades todavía no implementadas.
-    if re.search(r"\b(?:narraci[oó]n nueva|selecciona las mejores escenas|m[uú]sica de [\wáéíóú]+)\b", texto, re.I) and not re.search(r"\bm[uú]sica de fondo\b", texto, re.I):
+    if re.search(r"\b(?:narraci[oó]n nueva|selecciona las mejores escenas|m[uú]sica comercial|canci[oó]n de)\b", texto, re.I):
         raise HTTPException(422, "Se admite música instrumental original y subtítulos de voz; selección semántica de escenas o pistas comerciales no están disponibles.")
     _, con_musica, con_subtitulos = opciones_reel(texto)
     with TemporaryDirectory(prefix="aura-montaje-") as carpeta:
