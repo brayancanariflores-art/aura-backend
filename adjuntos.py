@@ -484,6 +484,31 @@ def conectar_adjuntos(app, autorizar, cliente, modelo):
     def detener(peticion: ControlEdicion):
         return cancelar(peticion.id)
 
+    @app.post("/chat/montaje", dependencies=[Depends(autorizar)])
+    async def montaje(request: Request):
+        import json
+        from montaje_video import validar_clips
+        if request.headers.get("content-type", "").split(";")[0] != "application/octet-stream":
+            raise HTTPException(415, "Formato de montaje inválido.")
+        try:
+            meta = json.loads(base64.b64decode(request.headers.get("x-aura-instruccion", ""), validate=True))
+            texto, clips = meta["texto"], meta["clips"]
+            if not isinstance(texto, str) or not 1 <= len(texto.strip()) <= 1500:
+                raise ValueError()
+        except (ValueError, KeyError, TypeError, UnicodeError, binascii.Error):
+            raise HTTPException(422, "La instrucción de montaje no es válida.") from None
+        total = validar_clips(clips)
+        datos = bytearray()
+        async for trozo in request.stream():
+            if len(datos) + len(trozo) > total:
+                raise HTTPException(413, "Los tamaños de los archivos no coinciden.")
+            datos.extend(trozo)
+        if len(datos) != total:
+            raise HTTPException(422, "La carga de los clips quedó incompleta.")
+        trabajo = request.headers.get("x-aura-trabajo", "")
+        return await run_in_threadpool(partial(ejecutar_edicion, trabajo, "montaje",
+                                               bytes(datos), clips=clips, texto=texto.strip()))
+
     @app.post("/chat/adjunto", dependencies=[Depends(autorizar)])
     async def adjunto(request: Request):
         tipo = request.headers.get("content-type", "").split(";")[0]
