@@ -15,12 +15,19 @@ class TextoChat(unittest.TestCase):
                 self.assertEqual(responder_conteo_texto(q), f'Total: {n} {tipo}.')
         self.assertIsNone(responder_conteo_texto('¿Cuántas palabras hay en mi proyecto?'))
         self.assertIsNone(responder_conteo_texto('Cuántas r hay en strawberry'))
+    def test_reverse(self):
+        self.assertEqual(responder_conteo_texto('Invierte la palabra ferrocarril'), 'lirracorref')
+        self.assertEqual(responder_conteo_texto('Escribe al revés "cañón"'), 'nóñac')
+        self.assertIsNone(responder_conteo_texto('Invierte esta frase completa'))
+        self.assertIsNone(responder_conteo_texto('Invierte dinero'))
     def test_restriccion(self):
         r = restriccion_creativa('Escribe una frase sin la letra e con 4 palabras exactas')
         self.assertFalse(r.errores('Hoy cantan dos gatos'))
         self.assertTrue(r.errores('Hoy cantan dos bebés'))
         self.assertTrue(r.errores('Hoy cantan gatos'))
         self.assertIsNone(restriccion_creativa('¿Qué es un lipograma?'))
+        self.assertEqual(restriccion_creativa('Escribe un texto de 7 palabras').total, 7)
+        self.assertFalse(restriccion_creativa('Escribe una frase sin la letra n').errores('El caño'))
     def test_web(self):
         for q in ['Dame las noticias de hoy', 'Busca en internet la última versión', 'Clima de hoy en Newark']:
             self.assertTrue(requiere_busqueda_directa(q), q)
