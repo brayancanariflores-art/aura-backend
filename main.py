@@ -82,6 +82,7 @@ from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuest
 from promedio_chat import responder_promedio
 from ecuaciones_lineales import responder_ecuacion_lineal
 from conteo_letras import responder_conteo_letras
+from validacion_cognitiva import restricciones, errores_restricciones, es_autosuficiente, requiere_busqueda_directa, necesita_revision
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
 from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, registro_ocupado, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, pide_omitir_busqueda, sin_citas
@@ -4069,7 +4070,7 @@ def registrar_latencia_chat(etapa, inicio):
     logger.info("latencia_chat etapa=%s ms=%.1f", etapa, (monotonic() - inicio) * 1000)
 
 
-def generar_flujo_chat(opciones, finalizar_turno, pregunta):
+def generar_flujo_chat(opciones, finalizar_turno, pregunta, retener_borrador=False):
     def linea(evento):
         return json.dumps(evento, ensure_ascii=False) + "\n"
 
@@ -4082,7 +4083,8 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta):
                     if primer_delta:
                         registrar_latencia_chat("primer_delta", inicio_modelo)
                         primer_delta = False
-                    yield linea({"delta": evento.delta})
+                    if not retener_borrador:
+                        yield linea({"delta": evento.delta})
             mensaje = mensaje_de_chat_completo(
                 flujo.get_final_completion(), permite_herramientas=bool(opciones.get("tools")))
         registrar_latencia_chat("modelo_stream", inicio_modelo)
@@ -4388,12 +4390,10 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     try:
         # Ruta rápida: preguntas explícitamente actuales van directamente a la búsqueda.
         # Evita una llamada extra al modelo y reduce confusiones con memoria histórica.
-        requiere_web = bool(re.search(
-            r"\b(?:busca|buscar|internet|noticias?|hoy|ayer|esta semana|"
-            r"actualidad|actualizado|recientes?|últimas?|ultimas?|enlaces?|"
-            r"fuentes?|navega|web|publicad[oa]s?|últimos días)\b",
-            pregunta, re.IGNORECASE
-        ))
+        requiere_web = requiere_busqueda_directa(pregunta)
+        restricciones_texto = restricciones(pregunta)
+        revisar_respuesta = necesita_revision(pregunta) or restricciones_texto is not None
+        consulta_autosuficiente = es_autosuficiente(pregunta)
         mostrar_fuentes, pide_anteriores = pedido_fuentes(pregunta)
         if pide_anteriores:
             historial = cargar_historial_reciente(limite=1)
@@ -4417,7 +4417,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         analisis_local = (proyecto_actual or proyecto_ambiguo) and pide_analisis and not re.search(
             r"\b(?:en internet|por internet|en la web|fuentes? externas?|noticias de (?:hoy|ayer)|"
             r"fuentes? publicas?|busqueda web|busqueda externa)\b", normal_pregunta)
-        permite_busqueda = not (analisis_local or pide_omitir_busqueda(pregunta))
+        permite_busqueda = not (analisis_local or pide_omitir_busqueda(pregunta) or consulta_autosuficiente)
         if permite_busqueda and (requiere_web or mostrar_fuentes):
             respuesta_web = web_search(pregunta, ahora)
             guardar_en_historial("user", pregunta)
@@ -4482,6 +4482,10 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     "Si falta información esencial, pide una aclaración concreta antes de dar un resultado numérico. "
                     "Comprueba sustituyendo el resultado en las ecuaciones originales, revisando signos, unidades y condiciones de contorno según corresponda. "
                     "No afirmes que una comprobación se realizó si no puedes mostrarla. Usa ecuaciones separadas en bloques y diagramas únicamente cuando puedas representarlos fielmente. "
+                    "En preguntas lógicas, identifica la premisa, comprueba si es posible y distingue excepciones sin contradecirte. "
+                    "En historia, comprueba la época de cada elemento que mencionas; rechazar una premisa falsa no autoriza introducir otros anacronismos. Si un dato histórico es dudoso o especializado y puedes buscar, contrástalo; si no, indica la incertidumbre. "
+                    "Cuando todos los datos de un ejercicio son suministrados, resuelve con esos datos; palabras temporales como hoy no significan necesariamente noticias. "
+                    "Respeta restricciones lingüísticas con palabras válidas y semánticamente adecuadas; no reemplaces letras por símbolos, cifras, caracteres invisibles, abreviaturas inventadas ni omisiones. "
                     "En conversación ordinaria, fuera de las fechas, escribe cantidades y horas en palabras cuando resulte natural. "
                     "Si el usuario pidió exclusivamente un formato estructurado (por ejemplo JSON o código), respeta ese formato sin explicaciones adicionales. "
                     f"{contexto_fecha(ahora)}"
@@ -4606,6 +4610,36 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
 
             if not assistant_reply:
                 raise ValueError("OpenAI devolvio una respuesta vacia")
+            # Revisa borradores de razonamiento y restricciones antes de mostrarlos.
+            # Una segunda evaluación del modelo no equivale a verificación factual externa.
+            if revisar_respuesta and not analisis_proyecto and (not response_message.tool_calls or fuentes_consultadas):
+                fallos = errores_restricciones(assistant_reply, restricciones_texto) if restricciones_texto else []
+                intentos = 2 if restricciones_texto else 1
+                for intento in range(intentos):
+                    criterio = (
+                        "Revisa la respuesta anterior a la pregunta del usuario. Devuelve únicamente la respuesta final corregida. "
+                        "Comprueba premisas, consistencia lógica, cálculos y cronología de todos los detalles que afirmes. "
+                        "Elimina afirmaciones dudosas no sustentadas o expresa incertidumbre. No asegures haber consultado nuevas fuentes. "
+                        "Cumple restricciones de longitud y letras con palabras completas, sin alterar ortografía ni usar símbolos sustitutos."
+                        + (" Fallos detectados por programa: " + "; ".join(fallos) + "." if fallos else "")
+                    )
+                    try:
+                        auditoria = ai_client.chat.completions.create(
+                            model=MODEL, messages=[*messages, {"role":"assistant","content":assistant_reply},
+                                                  {"role":"system","content":criterio}])
+                        candidato = mensaje_de_chat_completo(auditoria).content
+                    except Exception:
+                        logger.warning("No se pudo revisar el borrador cognitivo")
+                        break
+                    if candidato and candidato.strip():
+                        assistant_reply = candidato.strip()
+                    if not restricciones_texto:
+                        break
+                    fallos = errores_restricciones(assistant_reply, restricciones_texto)
+                    if not fallos:
+                        break
+                if restricciones_texto and errores_restricciones(assistant_reply, restricciones_texto):
+                    raise RespuestaModeloIncompleta("No pude completar el texto respetando todas tus restricciones.")
             # Anexo determinista: no depender del modelo para enumerar todos los pendientes.
             if analisis_proyecto:
                 assistant_reply += anexo_cobertura_tareas(
@@ -4625,7 +4659,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             opciones.update(tools=TOOLS, tool_choice="auto")
         if peticion.progresivo:
             return StreamingResponse(
-                generar_flujo_chat(opciones, finalizar_turno, pregunta),
+                generar_flujo_chat(opciones, finalizar_turno, pregunta, retener_borrador=revisar_respuesta),
                 media_type="application/x-ndjson",
                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
             )
