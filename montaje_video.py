@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 
 from estudio_medios import ejecutar, ffmpeg
+from montaje_audio import opciones_reel, finalizar_audio
 
 MAX_CLIP = 36 * 1024 * 1024
 MAX_TOTAL = 90 * 1024 * 1024
@@ -62,7 +63,8 @@ def plan_montaje(texto, infos):
         orden.reverse()
     total = sum(infos[i][0] for i in orden)
     match = re.search(r"\b(\d+(?:[.,]\d+)?|un|una)\s*(segundos?|minutos?)\b", pedido)
-    objetivo = total
+    reel, _, _ = opciones_reel(texto)
+    objetivo = min(total,60) if reel else total
     if match:
         valor = 1 if match[1] in {"un", "una"} else float(match[1].replace(",", "."))
         objetivo = valor * (60 if match[2].startswith("minuto") else 1)
@@ -81,17 +83,18 @@ def plan_montaje(texto, infos):
     if vertical and horizontal:
         raise HTTPException(422, "Elige un formato vertical u horizontal.")
     if not vertical and not horizontal:
-        vertical = h > w
+        vertical = reel or h > w
     ancho, alto = (2160, 3840) if ultra and vertical else (3840, 2160) if ultra else (1080, 1920) if vertical else (1920, 1080)
     return orden, duraciones, ancho, alto, bool(re.search(r"\b(?:transiciones?|fundid[oa]s?)\b", pedido))
 
 
-def montar_videos(datos, clips, texto):
+def montar_videos(datos, clips, texto, cliente=None):
     if len(datos) != validar_clips(clips):
         raise HTTPException(422, "La carga de los videos quedó incompleta.")
     # No se anuncian capacidades todavía no implementadas.
-    if re.search(r"\b(?:subt[ií]tulos?|m[uú]sica|narraci[oó]n|selecciona las mejores escenas)\b", texto, re.I):
-        raise HTTPException(422, "Este montaje conserva el audio original y permite cortes y fundidos; música nueva, subtítulos y selección automática aún no están disponibles.")
+    if re.search(r"\b(?:narraci[oó]n nueva|selecciona las mejores escenas|m[uú]sica de [\wáéíóú]+)\b", texto, re.I) and not re.search(r"\bm[uú]sica de fondo\b", texto, re.I):
+        raise HTTPException(422, "Se admite música instrumental original y subtítulos de voz; selección semántica de escenas o pistas comerciales no están disponibles.")
+    _, con_musica, con_subtitulos = opciones_reel(texto)
     with TemporaryDirectory(prefix="aura-montaje-") as carpeta:
         raiz = Path(carpeta)
         fuentes, infos = [], []
@@ -106,6 +109,8 @@ def montar_videos(datos, clips, texto):
         orden, duraciones, ancho, alto, fundidos = plan_montaje(texto, infos)
         argumentos, filtros, salidas = [], [], []
         sin_audio = bool(re.search(r"\b(?:sin audio|silencia(?:r|lo)?|quita(?:le)? el audio)\b", texto, re.I))
+        if sin_audio:
+            con_musica = con_subtitulos = False
         for n, (i, d) in enumerate(zip(orden, duraciones)):
             argumentos += entrada(fuentes[i], clips[i]["tipo"])
             dur = f"{d:.6f}"
@@ -137,6 +142,8 @@ def montar_videos(datos, clips, texto):
             raise HTTPException(422, "No se pudo completar el montaje. Prueba clips más cortos o Full HD.") from None
         if not destino.is_file() or destino.stat().st_size < 1024:
             raise HTTPException(422, "El montaje no produjo un video válido.")
+        if con_musica or con_subtitulos:
+            destino = finalizar_audio(destino, raiz, cliente, texto, sum(duraciones), con_musica, con_subtitulos)
         if destino.stat().st_size > MAX_TOTAL:
             raise HTTPException(413, "El resultado supera 90 MB. Reduce la duración o resolución.")
         return Response(destino.read_bytes(), media_type="video/mp4")
