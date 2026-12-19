@@ -1,0 +1,89 @@
+"""Local text operations and conservative web-intent routing for the chat."""
+import re
+import unicodedata
+from dataclasses import dataclass
+
+def normal(text):
+    return unicodedata.normalize("NFC", text)
+
+def palabras(text):
+    return re.findall(r"[^\W_]+(?:[-’'][^\W_]+)*", normal(text), re.UNICODE)
+
+def letras(text):
+    return [c for c in normal(text) if c.isalpha()]
+
+def clave(text):
+    return "".join(c for c in unicodedata.normalize("NFD", text.casefold())
+                   if not unicodedata.combining(c))
+
+# Require a literal payload, rather than guessing which words the user meant.
+_CONTEO = re.compile(
+    r"""^\s*¿?\s*(?:cu[aá]ntas\s+(palabras|letras)\s+(?:hay|contiene|tiene)\s+(?:en\s+)?|(?:cuenta|contar|calcula)\s+(?:las\s+|el\s+n[uú]mero\s+de\s+)?(palabras|letras)\s+(?:de\s+|en\s+)?)"""
+    r"""(?:(?:la|el|esta|este)\s+(?:frase|texto|palabra|oraci[oó]n)\s*)?"""
+    r"""(?::\s*([^\n]+(?:\n[^\n]+)*)|[«“"'](.+?)[»”"']\s*[?.!]?|(?:(?:la|esta)\s+palabra\s+)?([^\W\d_]+)\s*[?.!]?)\s*$""", re.I | re.S)
+
+def responder_conteo_texto(texto):
+    m = _CONTEO.fullmatch(normal(texto))
+    if not m:
+        return None
+    tipo = (m[1] or m[2]).casefold()
+    # An unquoted single word is only unambiguous for a letter count.
+    if m[5] is not None and tipo != "letras":
+        return None
+    dato = next(x for x in m.groups()[2:] if x is not None)
+    if m[3] is not None:
+        dato = dato.strip()
+        if len(dato) >= 2 and (dato[0], dato[-1]) in {('"','"'), ("'","'"), ("«","»"), ("“","”")}:
+            dato = dato[1:-1]
+    items = palabras(dato) if tipo == "palabras" else letras(dato)
+    return f"Total: {len(items)} {tipo}."
+
+# Limit generation validation to explicit creative writing requests.
+_CREAR = re.compile(r"^(?:aura[,: ]+|por favor[,: ]+|puedes\s+|quiero que\s+)*(?:escribe|escribir|redacta|redactar|crea|crear|genera|generar|comp[oó]n|compone|haz|hacer|inventa|dame)\b", re.I)
+_CLASE = re.compile(r"\b(?:frase|oraci[oó]n|p[aá]rrafo|texto|poema|cuento|relato|historia|lipograma|acrostico|acr[oó]stico|noticia ficticia)\b", re.I)
+_PROHIBIDA = re.compile(r"""(?:sin\s+(?:usar\s+|utilizar\s+|incluir\s+|emplear\s+)?(?:la\s+)?letra\s+|(?:prohibid[ao]|evita)\s+(?:usar\s+)?(?:la\s+)?letra\s+)["'«“]?([^\W\d_])["'»”]?(?!\w)""", re.I)
+_EXACTAS = re.compile(r"\b(?:exactamente\s+(\d{1,4})\s+palabras|(?:de|con)\s+(\d{1,4})\s+palabras\s+exactas)\b", re.I)
+@dataclass(frozen=True)
+class Restriccion:
+    prohibidas: tuple
+    total: int | None
+
+    def errores(self, texto):
+        # For lipograms, accented variants count as the same base letter.
+        present = set(clave(texto))
+        errores = [f"aparece la letra prohibida {c}" for c in self.prohibidas if clave(c) in present]
+        if self.total is not None and len(palabras(texto)) != self.total:
+            errores.append(f"se obtuvieron {len(palabras(texto))} palabras; se requieren {self.total}")
+        if not texto.strip():
+            errores.append("el texto está vacío")
+        return errores
+
+def restriccion_creativa(texto):
+    texto = normal(texto.strip().lstrip("¿"))
+    if not (_CREAR.match(texto) and _CLASE.search(texto)):
+        return None
+    prohibidas = tuple(dict.fromkeys(m[1].casefold() for m in _PROHIBIDA.finditer(texto)))
+    m = _EXACTAS.search(texto)
+    total = int(m[1] or m[2]) if m else None
+    if total is not None and not 1 <= total <= 500:
+        return None
+    return Restriccion(prohibidas, total) if prohibidas or total is not None else None
+
+def ejercicio_textual(texto):
+    texto = normal(texto.strip().lstrip("¿"))
+    return bool(restriccion_creativa(texto) or
+                (_CREAR.match(texto) and _CLASE.search(texto)) or
+                re.match(r"(?:traduce|corrige|reescribe|resume|invierte|deletrea|cuenta|analiza)\b.*(?:frase|palabra|texto|oraci[oó]n|letras?)\b", texto, re.I|re.S))
+
+# Only bypass the model for explicit searches or unmistakable current requests.
+def requiere_busqueda_directa(texto):
+    if ejercicio_textual(texto):
+        return False
+    t = clave(texto.strip().lstrip("¿¡"))
+    t = re.sub(r"^(?:aura[, :]+|por favor[, :]+)+", "", t)
+    if re.search(r"\b(?:busca|buscar|investiga|consulta|navega)\b.{0,100}\b(?:internet|web|en linea|fuentes externas)\b", t):
+        return True
+    return bool(re.match(
+        r"(?:(?:dime|dame|muestrame|quiero(?: saber)?|cuales son|que hay de|que paso en|busca|buscar)\s+)?"
+        r"(?:(?:las |los |el |la )?(?:ultimas? noticias|noticias(?: recientes)?|pronostico|clima|tiempo|trafico|cotizacion|precio actual|resultados recientes)"
+        r"(?:\b.*)|(?:que (?:noticias|tiempo|clima) hay\b.*))$", t, re.S))
