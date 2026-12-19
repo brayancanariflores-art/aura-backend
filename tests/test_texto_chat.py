@@ -15,6 +15,15 @@ class TextoChat(unittest.TestCase):
         self.assertFalse(regla.errores("Sirve para llamar, mandar mensajes, sacar imágenes y acceder a internet mediante pantalla táctil"))
         self.assertTrue(regla.errores("Sirve para llamar por teléfono"))
 
+    def test_prefijo_explicito_y_enie(self):
+        regla = restriccion_creativa("Escribe una frase de 4 palabras y ninguna palabra empieza con la letra p")
+        self.assertEqual(regla.prefijos_prohibidos, ("p",))
+        self.assertTrue(regla.errores("La nube parece blanca"))
+        self.assertFalse(regla.errores("La nube luce blanca"))
+        regla = restriccion_creativa("Escribe una frase de 2 palabras y ninguna palabra comience con la letra ñ")
+        self.assertFalse(regla.errores("Nube clara"))
+        self.assertTrue(regla.errores("Ñandú veloz"))
+
     def test_invertir_literal_con_acentos(self):
         from texto_chat import responder_conteo_texto
         self.assertEqual(responder_conteo_texto("Escribe la palabra pingu\u0308ino al revés"), "oniügnip")
@@ -121,3 +130,4 @@ class TextoChat(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
