@@ -96,6 +96,23 @@ class LogicaChat(unittest.TestCase):
         union = "".join(eventos)
         self.assertNotIn("BORRADOR", union)
         self.assertIn('verificacion_logica', union)
+        # Si el proveedor omite la llamada obligatoria, su texto no verificado
+        # tampoco debe llegar al historial ni al cliente (con o sin streaming).
+        sin_llamada = NS(tool_calls=None, content="CONCLUSIÓN INVENTADA")
+        r = env["finalizar_turno"](sin_llamada)
+        self.assertEqual(r["verificacion_logica"]["estado"], "sin_verificar")
+        self.assertNotIn("CONCLUSIÓN INVENTADA", r["respuesta"])
+        self.assertNotIn("CONCLUSIÓN INVENTADA", historial[-1][1])
+        flujo.get_final_completion.return_value = NS(choices=[
+            NS(finish_reason="stop", message=sin_llamada)])
+        flujo.__iter__ = Mock(return_value=iter([
+            NS(type="content.delta", delta="CONCLUSIÓN INVENTADA")]))
+        eventos = list(env["generar_flujo_chat"]({"tools": [HERRAMIENTA_LOGICA]},
+                                                 env["finalizar_turno"], pregunta,
+                                                 retener_borrador=True))
+        union = "".join(eventos)
+        self.assertNotIn("CONCLUSIÓN INVENTADA", union)
+        self.assertIn("sin_verificar", union)
         llamada.function.name = "web_search"
         self.assertEqual(env["finalizar_turno"](mensaje)["verificacion_logica"]["estado"], "sin_verificar")
         web.assert_not_called()
