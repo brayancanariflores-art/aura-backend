@@ -51,18 +51,25 @@ def contexto_fecha(ahora):
 
 _MES = "|".join(MESES)
 _FECHA_H = rf"(\d{{1,2}}) de ({_MES})"
-_HIPOTETICA = re.compile(
-    rf"si (?:el )?{_FECHA_H} de un ano (no bisiesto|bisiesto) "
-    rf"(?:cae|es|fuera) (?:en )?({DIA_SEMANA})[, ]+"
-    rf"(?:en )?que dia(?: de la semana)? (?:caera|cae|sera) (?:el )?{_FECHA_H}"
-    rf"(?: de ese mismo ano| del mismo ano| de ese ano)?[? ]*"
+_TIPO = r"(no bisiesto|bisiesto|comun|normal)"
+_VERBO = r"(?:cae|es|fuera|cayera) (?:en )?"
+_PREGUNTA_H = rf"[, ]+(?:en )?que dia(?: de la semana)? (?:caera|cae|sera|seria) (?:el )?{_FECHA_H}(?: de ese mismo ano| del mismo ano| de ese ano)?[? ]*"
+_HIPOTETICAS = (
+    (re.compile(rf"si (?:el )?{_FECHA_H} (?:de|en) un ano {_TIPO} {_VERBO}({DIA_SEMANA})" + _PREGUNTA_H), (0,1,2,3,4,5)),
+    (re.compile(rf"en un ano {_TIPO}[, ]+si (?:el )?{_FECHA_H} {_VERBO}({DIA_SEMANA})" + _PREGUNTA_H), (1,2,0,3,4,5)),
+    (re.compile(rf"si (?:el )?{_FECHA_H} {_VERBO}({DIA_SEMANA}) (?:de|en) un ano {_TIPO}" + _PREGUNTA_H), (0,1,3,2,4,5)),
 )
 
 def calendario_hipotetico(consulta):
-    m = _HIPOTETICA.fullmatch(consulta.strip(" ¿?"))
-    if not m:
+    consulta = re.sub(r"[,¿?]", " ", consulta.casefold())
+    consulta = " ".join(consulta.translate(str.maketrans("áéíóúñ", "aeioun")).split())
+    for patron, orden in _HIPOTETICAS:
+        m = patron.fullmatch(consulta)
+        if m:
+            d1, mes1, tipo, dia, d2, mes2 = (m.groups()[i] for i in orden)
+            break
+    else:
         return None
-    d1, mes1, tipo, dia, d2, mes2 = m.groups()
     # Representative year only supplies month lengths, not the weekday.
     ano = 2000 if tipo == "bisiesto" else 2001
     try:
@@ -107,3 +114,4 @@ def respuesta_calendario(normal, ahora):
         prefijo = "Sí, " if confirma[1] == dia else "No, "
     zona = " (UTC)" if str(ahora.tzinfo) == "UTC" else ""
     return f"{prefijo}{inicio if prefijo else inicio.capitalize()} {fecha_larga(fecha)}{zona}."
+
