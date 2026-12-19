@@ -1649,7 +1649,12 @@ class ChatPrivado(unittest.TestCase):
         self.chat.post('/tareas/' + previo + '/completar', headers=self.headers).raise_for_status()
         final = motor.obtener(eid)
         self.assertEqual((final['estado'], final['siguiente'], final['pendientes']), ('finalizada', 3, []))
-        self.assertEqual([e['paso'] for e in final['evidencias'] if e['veredicto'] == 'verificada'], [2, 1, 3])
+        # El paso anticipado se acredita como vigente solo después de volver
+        # a leerlo cuando llega su turno; no se borra la evidencia histórica.
+        self.assertEqual([e['paso'] for e in final['evidencias'] if e['veredicto'] == 'verificada'], [2, 1, 2, 3])
+        revalidados = [e['detalle'] for e in final['historial'] if e['evento'] == 'anticipacion_revalidada']
+        self.assertEqual([e['tarea_id'] for e in revalidados], [independiente])
+        self.assertEqual(final['pendientes_revalidacion'], [])
 
     def test_continuo_retoma_los_requisitos_del_proyecto(self):
         proyecto = 'Proyecto Centinela'
