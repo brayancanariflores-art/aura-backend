@@ -80,6 +80,7 @@ if ai_client is None:
 
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
+from ecuaciones_lineales import responder_ecuacion_lineal
 from conteo_letras import responder_conteo_letras
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
 from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, registro_ocupado, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
@@ -4262,6 +4263,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", media)
         return {"respuesta": media}
+    ecuacion = responder_ecuacion_lineal(pregunta)
+    if ecuacion is not None:
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", ecuacion)
+        return {"respuesta": ecuacion}
     verificacion = verificar_fragmento(pregunta)
     if verificacion is not None:
         guardar_en_historial("user", pregunta)
