@@ -25,6 +25,20 @@ class ConteoLetras(unittest.TestCase):
         self.assertTrue(respuesta.endswith("Total: 5."))
         self.assertIsNone(responder_conteo_letras(pregunta + " Después escribe otra frase."))
 
+    def test_frases_y_variantes_generadas(self):
+        import random
+        rng = random.Random(1926)
+        for _ in range(100):
+            texto = ''.join(rng.choice('abñáAEz ,!') for _ in range(30))
+            objetivo = rng.choice('abñáAEz')
+            letras = [c for c in texto if c.isalpha()]
+            posiciones = [str(i) for i, c in enumerate(letras, 1)
+                          if c.casefold() == objetivo.casefold()]
+            respuesta = responder_conteo_letras(f'¿Cuántas {objetivo} hay en la frase «{texto}»?')
+            self.assertIn('Secuencia: ' + ' – '.join(letras), respuesta)
+            self.assertIn('Posiciones de ' + objetivo + ': ' + (', '.join(posiciones) or 'ninguna') + '.', respuesta)
+            self.assertTrue(respuesta.endswith(f'Total: {len(posiciones)}.'))
+
     def test_no_intercepta_otras_consultas(self):
         for pregunta in ["Cuántas tareas hay en proyecto", "Cuántas r hay en strawberry y en raspberry", "Cuántas 3 hay en 333", "Cuenta las letras de esta frase"]:
             self.assertIsNone(responder_conteo_letras(pregunta))
