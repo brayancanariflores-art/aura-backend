@@ -128,6 +128,44 @@ class ChatPrivado(unittest.TestCase):
             self.assertIn('valores exactos de ambos miembros coinciden', enviar('Estado del espacio de trabajo')['respuesta'])
             modelo.assert_not_called()
 
+    def test_chat_calculo_verificado_sin_publicar_borrador(self):
+        from contextlib import nullcontext
+        pregunta = "¿Cuál es la probabilidad de extraer una ficha azul de una bolsa con 7 azules y 9 rojas?"
+        argumentos = {"formula":"7/(7+9)","datos":["7 azules","9 rojas"],"supuestos":["extracción uniforme"],"unidad":"proporción"}
+        llamada = SimpleNamespace(function=SimpleNamespace(name="resolver_calculo",arguments=json.dumps(argumentos)))
+        mensaje = SimpleNamespace(content="BORRADOR NO VERIFICADO",tool_calls=[llamada])
+        completion = SimpleNamespace(choices=[SimpleNamespace(message=mensaje,finish_reason="tool_calls")])
+        class Flujo:
+            def __iter__(self):
+                yield SimpleNamespace(type="content.delta",delta=mensaje.content)
+            def get_final_completion(self):
+                return completion
+        with patch.object(self.aura, "cargar_historial_reciente", return_value=[]), \
+             patch.object(self.aura, "buscar_recuerdos", return_value=""), \
+             patch.object(self.aura, "guardar_memorias_automaticas"), \
+             patch.object(self.aura, "guardar_en_historial") as historial, \
+             patch.object(self.aura, "web_search") as web, \
+             patch.object(self.aura.ai_client.chat.completions, "create",return_value=completion) as crear, \
+             patch.object(self.aura.ai_client.chat.completions, "stream",return_value=nullcontext(Flujo())) as flujo:
+            for progresivo in (False, True):
+                r = self.chat.post("/chat",headers=self.headers,json={"texto":pregunta,"progresivo":progresivo})
+                r.raise_for_status()
+                self.assertNotIn("BORRADOR NO VERIFICADO",r.text)
+                if progresivo:
+                    resultado = json.loads(r.text.splitlines()[0])
+                    self.assertEqual(json.loads(r.text.splitlines()[-1]),{"fin":True})
+                    self.assertEqual(flujo.call_args.kwargs["tool_choice"]["function"]["name"],"resolver_calculo")
+                else:
+                    resultado = r.json()
+                    self.assertEqual(crear.call_args.kwargs["tool_choice"]["function"]["name"],"resolver_calculo")
+                self.assertEqual(resultado["verificacion_calculo"]["resultado_exacto"],"7/16")
+                self.assertFalse(resultado["verificacion_calculo"]["interpretacion_verificada"])
+            llamada.function.arguments = json.dumps(dict(argumentos,formula="999/(7+9)"))
+            r = self.chat.post("/chat",headers=self.headers,json={"texto":pregunta})
+            self.assertEqual(r.json()["verificacion_calculo"]["estado"],"sin_verificar")
+            web.assert_not_called()
+            self.assertNotIn("BORRADOR NO VERIFICADO",str(historial.call_args_list))
+
     def test_chat_descarta_respuestas_truncadas(self):
         from contextlib import nullcontext
         mensaje = SimpleNamespace(content='Texto a medias', tool_calls=[])

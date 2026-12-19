@@ -1,0 +1,205 @@
+"""Aritmética acotada del modelo propuesto; no ejecuta código del proveedor."""
+import ast
+from decimal import Decimal, DecimalException, localcontext
+from fractions import Fraction
+from math import comb, perm, isqrt
+import html
+import json
+import re
+import unicodedata
+
+# Constante matemática, no dato inventado del enunciado.
+_PI = Decimal("3.141592653589793238462643383279502884197")
+_PRECISION = 40
+_NUMEROS = dict(zip("cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciseis diecisiete dieciocho diecinueve veinte".split(), range(21)))
+_NUMEROS.update(un=1, una=1, treinta=30, cuarenta=40, cincuenta=50, cien=100)
+_LITERAL = re.compile(r"[0-9]{1,30}(?:\.[0-9]{1,30})?")
+# Small conventional coefficients and conversion to percent. Their semantic
+# interpretation is still not proven; other literals must occur in cited data.
+_COEFICIENTES = {Fraction(n) for n in (0, 1, 2, 3, 4, 100)}
+
+def _normal(texto):
+    return "".join(c for c in unicodedata.normalize("NFD", texto.casefold()) if not unicodedata.combining(c))
+
+def pide_calculo(texto):
+    t = _normal(texto)
+    # A factual inflation question or other external statistic is not a math exercise.
+    if re.search(r"\binflacion\b", t) and not re.search(r"\b(?:calcula|calcular|determina|halla)\b", t):
+        return False
+    return bool(re.search(r"\b(?:calcula|determina|cuanto|cuanta|cuantos|cuantas|cual|que probabilidad|halla|resuelve|encuentra)\b", t)
+        and re.search(r"\b(?:probabilidad|probabilidades|combinaciones|permutaciones|varianza|desviacion estandar|media ponderada|porcentaje|inflacion|area|perimetro|volumen|hipotenusa)\b", t)
+        and not re.search(r"\b(?:actual|hoy|noticias|internet|web|fuentes|dibuja|diagrama|grafica|programa|codigo)\b", t))
+
+def _numeros_citados(citas):
+    datos = set()
+    for cita in citas:
+        # A comma may represent a decimal or a list separator. Recognize both
+        # but never claim the textual interpretation has been verified.
+        for m in re.finditer(r"(?<!\w)[0-9]{1,30}(?:[.,][0-9]{1,30})?(?![0-9])", cita):
+            literal = m.group()
+            datos.add(Fraction(literal.replace(",", ".")))
+            if "," in literal:
+                datos.update(Fraction(p) for p in literal.split(","))
+        datos.update(Fraction(_NUMEROS[m]) for m in re.findall(r"[^\W\d_]+", _normal(cita)) if m in _NUMEROS)
+    return datos
+
+def calcular(formula, *, literales_permitidos=None, pasos=None):
+    """Evaluate a size-limited tree. Rationals stay exact; pi/irrational roots are approximate."""
+    if not isinstance(formula, str) or not 1 <= len(formula) <= 500:
+        raise ValueError("expresión fuera de límite")
+    try:
+        arbol = ast.parse(formula, mode="eval").body
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        raise ValueError("expresión inválida") from exc
+    nodos = 0
+    def limite(v):
+        if isinstance(v, Fraction):
+            if v.numerator.bit_length() > 2048 or v.denominator.bit_length() > 2048:
+                raise ValueError("resultado fuera de límite")
+        elif not v.is_finite() or (v and not -620 <= v.adjusted() <= 620):
+            raise ValueError("resultado aproximado fuera de límite")
+        return v
+    def entero(v, maximo=1000, minimo=0):
+        if not isinstance(v, Fraction) or v.denominator != 1 or not minimo <= v <= maximo:
+            raise ValueError("entero exacto fuera de límite")
+        return int(v)
+    def decimal(v):
+        return Decimal(v.numerator) / Decimal(v.denominator) if isinstance(v, Fraction) else v
+    def operar(op, a, b):
+        if isinstance(op, ast.Pow):
+            potencia = entero(b, 20, -20)
+            if not a and potencia <= 0:
+                raise ValueError("potencia de cero fuera del dominio")
+            return limite(a**potencia)
+        if isinstance(a, Decimal) or isinstance(b, Decimal):
+            a, b = decimal(a), decimal(b)
+        if isinstance(op, ast.Add): return limite(a+b)
+        if isinstance(op, ast.Sub): return limite(a-b)
+        if isinstance(op, ast.Mult): return limite(a*b)
+        if isinstance(op, ast.Div):
+            if not b: raise ValueError("división por cero")
+            return limite(a/b)
+        raise ValueError("operación no permitida")
+    def suma(valores):
+        v = Fraction(0)
+        for otro in valores:
+            v = operar(ast.Add(), v, otro)
+        return v
+    def registrar(n, resultado):
+        # Intermediate values come from this same evaluator, not model prose.
+        if pasos is not None and len(pasos) < 12:
+            expresion = ast.get_source_segment(formula, n)
+            valor = str(resultado) if isinstance(resultado,Fraction) else format(resultado, ".12g")
+            if expresion and len(expresion) <= 180 and len(valor) <= 180:
+                pasos.append((expresion, valor, isinstance(resultado,Decimal)))
+        return resultado
+    def leer(n, nivel=0):
+        nonlocal nodos
+        nodos += 1
+        if nodos > 100 or nivel > 14:
+            raise ValueError("expresión demasiado compleja")
+        if isinstance(n, ast.Constant) and type(n.value) in (int, float):
+            literal = ast.get_source_segment(formula, n)
+            if not literal or not _LITERAL.fullmatch(literal):
+                raise ValueError("literal inválido")
+            v = Fraction(literal)
+            if literales_permitidos is not None and v not in literales_permitidos:
+                raise ValueError("un operando no aparece en los datos citados")
+            return limite(v)
+        if isinstance(n, ast.Name) and n.id == "pi":
+            return _PI
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+            v = leer(n.operand, nivel+1)
+            return -v if isinstance(n.op, ast.USub) else v
+        if isinstance(n, ast.BinOp):
+            return registrar(n, operar(n.op, leer(n.left,nivel+1), leer(n.right,nivel+1)))
+        if isinstance(n, ast.Call) and isinstance(n.func,ast.Name) and not n.keywords:
+            nombre=n.func.id
+            valores=[leer(a,nivel+1) for a in n.args]
+            if nombre in ("comb","perm") and len(valores)==2:
+                a,b=map(entero,valores)
+                if b>a: raise ValueError("selección mayor que población")
+                return registrar(n, limite(Fraction((comb if nombre=="comb" else perm)(a,b))))
+            if nombre in ("media","varianza","varianza_muestral","desviacion","desviacion_muestral") and 1<=len(valores)<=50:
+                media=operar(ast.Div(),suma(valores),Fraction(len(valores)))
+                if nombre=="media": return registrar(n, media)
+                divisor=len(valores)-(nombre.endswith("_muestral"))
+                if not divisor: raise ValueError("muestra insuficiente")
+                diferencias=[operar(ast.Sub(),v,media) for v in valores]
+                varianza=operar(ast.Div(),suma(operar(ast.Mult(),v,v) for v in diferencias),Fraction(divisor))
+                return registrar(n, raiz(varianza) if nombre.startswith("desviacion") else varianza)
+            if nombre=="raiz" and len(valores)==1:
+                return registrar(n, raiz(valores[0]))
+        raise ValueError("operación no permitida")
+    def raiz(v):
+        if v < 0:
+            raise ValueError("raíz real de valor negativo")
+        if isinstance(v, Fraction):
+            a,b=isqrt(v.numerator),isqrt(v.denominator)
+            if a*a==v.numerator and b*b==v.denominator:
+                return Fraction(a,b)
+        return limite(decimal(v).sqrt())
+    try:
+        with localcontext() as contexto:
+            contexto.prec = _PRECISION
+            contexto.Emax = 620
+            contexto.Emin = -620
+            return leer(arbol)
+    except (DecimalException, OverflowError, ZeroDivisionError) as exc:
+        raise ValueError("resultado fuera del dominio o del límite") from exc
+
+HERRAMIENTA_CALCULO = {
+    "type":"function",
+    "function":{
+        "name":"resolver_calculo",
+        "description":"Propón una fórmula aritmética para un ejercicio autosuficiente. No inventes datos. "
+            "Operaciones: +,-,*,/,**, comb(n,k), perm(n,k), media(...), varianza(...), varianza_muestral(...), "
+            "desviacion(...), desviacion_muestral(...), raiz(x), pi. Usa los números literales del enunciado, "
+            "cita cada dato y escribe operaciones derivadas explícitas en vez de sus resultados intermedios. "
+            "Los coeficientes convencionales 0,1,2,3,4,100 también se permiten. "
+            "Si faltan datos o el modelo no cabe, envía fórmula vacía en lugar de inventarla.",
+        "parameters":{"type":"object","properties":{
+            "formula":{"type":"string"},
+            "datos":{"type":"array","items":{"type":"string"}},
+            "supuestos":{"type":"array","items":{"type":"string"}},
+            "unidad":{"type":"string"}
+        },"required":["formula","datos","supuestos","unidad"],"additionalProperties":False}
+    }
+}
+
+def resolver_calculo(argumentos, pregunta):
+    if not isinstance(argumentos,str) or len(argumentos)>8000:
+        raise ValueError("argumentos fuera de límite")
+    try: d=json.loads(argumentos)
+    except (ValueError,RecursionError) as exc: raise ValueError("JSON inválido") from exc
+    if not isinstance(d,dict) or set(d)!={"formula","datos","supuestos","unidad"}:
+        raise ValueError("estructura inválida")
+    for campo in ("datos","supuestos"):
+        if not isinstance(d[campo],list) or len(d[campo])>12 or any(not isinstance(i,str) or not 1<=len(i)<=250 for i in d[campo]):
+            raise ValueError("datos o supuestos inválidos")
+    if not d["datos"] or any(i not in pregunta for i in d["datos"]):
+        raise ValueError("faltan citas literales del enunciado")
+    if not isinstance(d["unidad"],str) or len(d["unidad"])>40:
+        raise ValueError("unidad inválida")
+    pasos=[]
+    v=calcular(d["formula"], literales_permitidos=_numeros_citados(d["datos"]) | _COEFICIENTES, pasos=pasos)
+    seguro=lambda x: html.escape(x).replace("\n"," ").replace("`","")
+    respuesta="**Cálculo local del modelo propuesto**\n\nDatos citados: "+ "; ".join(map(seguro,d["datos"]))
+    if d["supuestos"]: respuesta+="\n\nSupuestos de la interpretación: "+"; ".join(map(seguro,d["supuestos"]))
+    respuesta+="\n\nExpresión: `"+seguro(d["formula"])+"`"
+    verificacion={"estado":"aritmetica_verificada","interpretacion_verificada":False}
+    if len(pasos)>1:
+        respuesta+="\n\nPasos calculados:\n"+"\n".join(
+            "- `"+seguro(exp)+"` "+("≈" if aproximado else "=")+" "+valor
+            for exp,valor,aproximado in pasos)
+    if isinstance(v,Fraction):
+        resultado=str(v)
+        respuesta+="\n\nResultado exacto: **"+resultado+"** "+seguro(d["unidad"])
+        verificacion["resultado_exacto"]=resultado
+    else:
+        # The decimal is a numeric approximation with finite precision, not proof of exact equality.
+        resultado=format(v, ".12g")
+        respuesta+="\n\nResultado aproximado: **"+resultado+"** "+seguro(d["unidad"])
+        verificacion["resultado_aproximado"]=resultado
+    respuesta+="\n\nSe ha calculado la expresión; las citas no demuestran por sí solas que la fórmula represente correctamente el problema."
+    return {"respuesta":respuesta,"verificacion_calculo":verificacion}
