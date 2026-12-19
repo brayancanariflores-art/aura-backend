@@ -4571,10 +4571,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             return resultado
 
         def finalizar_turno(response_message):
-            if logica_local and response_message.tool_calls:
+            if logica_local:
                 # Una sola comprobación terminal, sin otra llamada al modelo ni
-                # herramientas externas. Jamás se publica el borrador del proveedor.
-                llamadas = response_message.tool_calls
+                # herramientas externas. Jamás se publica el borrador del proveedor,
+                # tampoco si el proveedor omite la llamada de herramienta exigida.
+                llamadas = response_message.tool_calls or []
                 try:
                     if len(llamadas) != 1 or llamadas[0].function.name != "resolver_logica":
                         raise ValueError("se esperaba una única comprobación lógica")
@@ -4659,10 +4660,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             if fuentes_consultadas:
                 registro += SECCION + "\n".join(dict.fromkeys(fuentes_consultadas))
             guardar_en_historial("assistant", registro)
-            resultado = {"respuesta": assistant_reply}
-            if logica_local:
-                resultado["verificacion_logica"] = {"estado": "sin_verificar"}
-            return resultado
+            return {"respuesta": assistant_reply}
 
         # Las restricciones formales se verifican antes de mostrar cualquier texto,
         # también si el cliente suele solicitar una respuesta progresiva.
