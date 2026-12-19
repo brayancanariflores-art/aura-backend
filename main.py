@@ -4677,11 +4677,17 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 "Respeta todas las restricciones explícitas y no añadas encabezados ni explicaciones. "
                 "Si el contenido no se puede proporcionar apropiadamente, no lo generes."})
             def generar_candidato(anterior, errores):
+                intento = list(messages)
+                instrucciones = (
+                    "Comprueba internamente cada palabra, su posición, longitud total y letras o prefijos prohibidos. "
+                    "Construye una oración nueva si reparar la anterior resulta difícil. "
+                    "Para un lipograma, elige primero vocabulario permitido y verifica cada palabra. "
+                    "Entrega solo el texto final natural, sin numeración ni explicación."
+                )
                 if errores:
-                    messages.extend([{"role": "assistant", "content": anterior},
-                        {"role": "system", "content": "El verificador encontró: " + "; ".join(errores) +
-                         ". Corrige únicamente el texto solicitado si es apropiado, sin encabezado."}])
-                response = ai_client.chat.completions.create(model=MODEL, messages=messages)
+                    instrucciones += " Fallos del intento anterior: " + "; ".join(errores)
+                intento.append({"role": "system", "content": instrucciones})
+                response = ai_client.chat.completions.create(model=MODEL, messages=intento)
                 return mensaje_de_chat_completo(response, permite_herramientas=False)
 
             candidato, errores_finales = generar_texto_verificado(restriccion, generar_candidato)
