@@ -112,6 +112,8 @@ _SIN_REPETIR = re.compile(
     r"\b(?:sin repetir (?:ninguna |las )?palabras?|no repitas (?:ninguna )?palabras?|"
     r"sin palabras repetidas|ninguna palabra se repita|palabras (?:distintas|diferentes|únicas)|cada palabra (?:solo|solamente) una vez)\b", re.I)
 
+_PREFIJOS = re.compile(r"""\bninguna\s+palabra\s+(?:empiece|comience|empieza|comienza)\s+(?:con|por)\s+["'«“]?([^\W\d_]+)""", re.I)
+
 def _errores_lipograma(texto, prohibidas):
     # Comparar formas tipográficas equivalentes y conservar la distinción n/ñ.
     caracteres = unicodedata.normalize("NFKC", texto).casefold()
@@ -144,6 +146,7 @@ class Restriccion:
     maximo: int | None = None
     posiciones: tuple = ()
     sin_repetir: bool = False
+    prefijos_prohibidos: tuple = ()
 
     def conflicto(self):
         inferior = max(1, self.minimo or 0, *(p for p, _ in self.posiciones))
@@ -159,6 +162,8 @@ class Restriccion:
             if p in por_posicion and por_posicion[p] != clave_palabra:
                 return True
             por_posicion[p] = clave_palabra
+            if any(clave(palabra).startswith(clave(p)) for p in self.prefijos_prohibidos):
+                return True
             if self.prohibidas and _errores_lipograma(palabra, self.prohibidas):
                 return True
         return self.sin_repetir and len(set(por_posicion.values())) != len(por_posicion)
@@ -176,6 +181,10 @@ class Restriccion:
         for posicion, palabra in self.posiciones:
             if not 1 <= posicion <= n or tokens[posicion - 1] != palabra.casefold():
                 errores.append(f"la palabra en posición {posicion} debe ser {palabra}")
+        for prefijo in self.prefijos_prohibidos:
+            infractoras = [t for t in tokens if clave(t).startswith(clave(prefijo))]
+            if infractoras:
+                errores.append(f"palabras con prefijo prohibido {prefijo}: " + ", ".join(infractoras))
         if self.sin_repetir and len(set(tokens)) != n:
             errores.append("hay palabras repetidas")
         if any(unicodedata.category(c) == "Cf" for c in texto):
@@ -216,9 +225,10 @@ def restriccion_creativa(texto):
     posiciones = tuple((_ordinal(p[1]), p[2]) for p in _POSICIONES.finditer(texto))
     posiciones += tuple((int(p[1]), p[2]) for p in _POSICIONES_NUM.finditer(texto))
     sin_repetir = bool(_SIN_REPETIR.search(texto))
-    if not (prohibidas or total is not None or minimo is not None or maximo is not None or posiciones or sin_repetir):
+    prefijos = tuple(dict.fromkeys(m[1].casefold() for m in _PREFIJOS.finditer(texto)))
+    if not (prefijos or prohibidas or total is not None or minimo is not None or maximo is not None or posiciones or sin_repetir):
         return None
-    return Restriccion(prohibidas, total, minimo, maximo, posiciones, sin_repetir)
+    return Restriccion(prohibidas, total, minimo, maximo, posiciones, sin_repetir, prefijos)
 
 def generar_texto_verificado(regla, generar, *, max_intentos=3):
     """Bounded feedback loop. The callback receives only the last failed draft
