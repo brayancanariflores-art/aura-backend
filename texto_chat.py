@@ -112,7 +112,10 @@ _SIN_REPETIR = re.compile(
     r"\b(?:sin repetir (?:ninguna |las )?palabras?|no repitas (?:ninguna )?palabras?|"
     r"sin palabras repetidas|ninguna palabra se repita|palabras (?:distintas|diferentes|únicas)|cada palabra (?:solo|solamente) una vez)\b", re.I)
 
-_PREFIJOS = re.compile(r"""\bninguna\s+palabra\s+(?:empiece|comience|empieza|comienza)\s+(?:con|por)\s+["'«“]?([^\W\d_]+)""", re.I)
+_PREFIJOS = re.compile(r"""\bninguna\s+palabra\s+(?:empiece|comience|empieza|comienza)\s+(?:con|por)\s+(?:(?:la letra|el prefijo)\s+)?["'«“]?([^\W\d_]+)""", re.I)
+
+def _clave_prefijo(texto):
+    return "".join(c if c == "ñ" else clave(c) for c in unicodedata.normalize("NFKC", texto).casefold())
 
 def _errores_lipograma(texto, prohibidas):
     # Comparar formas tipográficas equivalentes y conservar la distinción n/ñ.
@@ -162,7 +165,7 @@ class Restriccion:
             if p in por_posicion and por_posicion[p] != clave_palabra:
                 return True
             por_posicion[p] = clave_palabra
-            if any(clave(palabra).startswith(clave(p)) for p in self.prefijos_prohibidos):
+            if any(_clave_prefijo(palabra).startswith(_clave_prefijo(p)) for p in self.prefijos_prohibidos):
                 return True
             if self.prohibidas and _errores_lipograma(palabra, self.prohibidas):
                 return True
@@ -182,7 +185,7 @@ class Restriccion:
             if not 1 <= posicion <= n or tokens[posicion - 1] != palabra.casefold():
                 errores.append(f"la palabra en posición {posicion} debe ser {palabra}")
         for prefijo in self.prefijos_prohibidos:
-            infractoras = [t for t in tokens if clave(t).startswith(clave(prefijo))]
+            infractoras = [t for t in tokens if _clave_prefijo(t).startswith(_clave_prefijo(prefijo))]
             if infractoras:
                 errores.append(f"palabras con prefijo prohibido {prefijo}: " + ", ".join(infractoras))
         if self.sin_repetir and len(set(tokens)) != n:
@@ -272,3 +275,4 @@ def requiere_busqueda_directa(texto):
         r"(?:(?:dime|dame|muestrame|quiero(?: saber)?|cuales son|que hay de|que paso en|busca|buscar)\s+)?"
         r"(?:(?:las |los |el |la )?(?:ultimas? noticias|noticias(?: recientes)?|pronostico|clima|tiempo|trafico|cotizacion|precio actual|resultados recientes)"
         r"(?:\b.*)|(?:que (?:noticias|tiempo|clima) hay\b.*))$", t, re.S))
+
