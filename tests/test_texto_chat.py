@@ -2,6 +2,11 @@ import unittest
 from texto_chat import responder_conteo_texto, restriccion_creativa, requiere_busqueda_directa, ejercicio_textual
 
 class TextoChat(unittest.TestCase):
+    def test_invertir_literal_con_acentos(self):
+        from texto_chat import responder_conteo_texto
+        self.assertEqual(responder_conteo_texto("Escribe la palabra pingu\u0308ino al revés"), "oniügnip")
+        self.assertIsNone(responder_conteo_texto("Escribe la palabra café al revés y tradúcela"))
+
     def test_counts(self):
         for q, n, tipo in [
             ('¿Cuántas palabras hay en "Hoy llueve en casa"?', 4, 'palabras'),
