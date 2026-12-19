@@ -80,6 +80,7 @@ if ai_client is None:
 
 from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuesta_calendario
 from promedio_chat import responder_promedio
+from ecuaciones_lineales import responder_ecuacion_lineal
 from conteo_letras import responder_conteo_letras
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
 from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, registro_ocupado, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
@@ -565,9 +566,9 @@ def recuperar_contexto(pregunta, limite=8):
     if not recuerdos:
         return []
 
-    entidades_conocidas = set()
-    for _, contenido in recuerdos:
-        entidades_conocidas.update(entidades_de_proyecto(contenido))
+    entidades_por_recuerdo = {rid: entidades_de_proyecto(contenido)
+                              for rid, contenido in recuerdos}
+    entidades_conocidas = set().union(*entidades_por_recuerdo.values())
     pregunta_normalizada = " " + normalizar_recuerdo(pregunta) + " "
     mencionadas = {nombre for nombre in entidades_conocidas
                    if " " + nombre + " " in pregunta_normalizada}
@@ -580,7 +581,7 @@ def recuperar_contexto(pregunta, limite=8):
     puntuaciones = {}
     for rid, contenido in recuerdos:
         contenido_normalizado = " " + normalizar_recuerdo(contenido) + " "
-        nombres_recuerdo = entidades_de_proyecto(contenido)
+        nombres_recuerdo = entidades_por_recuerdo[rid]
         if mencionadas:
             # Un recuerdo de otro proyecto no debe entrar por coincidencias genericas.
             if not any(" " + nombre + " " in contenido_normalizado for nombre in mencionadas):
@@ -597,8 +598,9 @@ def recuperar_contexto(pregunta, limite=8):
     # coincidencia textual. Nunca se consideran documentos ausentes de SQLite.
     if not puntuaciones and not mencionadas:
         try:
-            if collection.count() > 0:
-                encontrados = collection.query(query_texts=[pregunta], n_results=min(3, collection.count()))
+            cantidad_vectores = collection.count()
+            if cantidad_vectores > 0:
+                encontrados = collection.query(query_texts=[pregunta], n_results=min(3, cantidad_vectores))
                 vigentes = dict(recuerdos)
                 for rid in (encontrados.get("ids") or [[]])[0]:
                     if rid in vigentes:
@@ -4062,22 +4064,37 @@ def mensaje_de_chat_completo(completion, *, permite_herramientas=False):
     raise RespuestaModeloIncompleta("El modelo no completó la respuesta.")
 
 
+def registrar_latencia_chat(etapa, inicio):
+    # Sólo tiempos; nunca texto, historial, credenciales ni recuerdos.
+    logger.info("latencia_chat etapa=%s ms=%.1f", etapa, (monotonic() - inicio) * 1000)
+
+
 def generar_flujo_chat(opciones, finalizar_turno, pregunta):
     def linea(evento):
         return json.dumps(evento, ensure_ascii=False) + "\n"
 
     try:
+        inicio_modelo = monotonic()
+        primer_delta = True
         with ai_client.chat.completions.stream(**opciones) as flujo:
             for evento in flujo:
                 if evento.type == "content.delta" and evento.delta:
+                    if primer_delta:
+                        registrar_latencia_chat("primer_delta", inicio_modelo)
+                        primer_delta = False
                     yield linea({"delta": evento.delta})
             mensaje = mensaje_de_chat_completo(
                 flujo.get_final_completion(), permite_herramientas=bool(opciones.get("tools")))
+        registrar_latencia_chat("modelo_stream", inicio_modelo)
+        inicio_finalizar = monotonic()
         resultado = finalizar_turno(mensaje)
+        registrar_latencia_chat("finalizar_stream", inicio_finalizar)
         try:
             yield linea(resultado)
         finally:
+            inicio_memoria = monotonic()
             guardar_memorias_automaticas(pregunta)
+            registrar_latencia_chat("memoria_stream", inicio_memoria)
         yield linea({"fin": True})
     except RespuestaModeloIncompleta as exc:
         yield linea({"error": str(exc)})
@@ -4246,6 +4263,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", media)
         return {"respuesta": media}
+    ecuacion = responder_ecuacion_lineal(pregunta)
+    if ecuacion is not None:
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", ecuacion)
+        return {"respuesta": ecuacion}
     verificacion = verificar_fragmento(pregunta)
     if verificacion is not None:
         guardar_en_historial("user", pregunta)
@@ -4482,7 +4504,9 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                         if item["role"] == "assistant" and SECCION in item["content"] else item
                         for item in historial)
         consulta_memoria = (pregunta + " " + proyecto_actual) if proyecto_actual else pregunta
+        inicio_contexto = monotonic()
         recuerdos = buscar_recuerdos(consulta_memoria)
+        registrar_latencia_chat("recuperar_contexto", inicio_contexto)
         if proyecto_actual:
             messages.append({"role": "system", "content":
                              "Proyecto identificado por referencia conversacional: " + proyecto_actual +
@@ -4605,9 +4629,15 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 media_type="application/x-ndjson",
                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
             )
+        inicio_modelo = monotonic()
         response = ai_client.chat.completions.create(**opciones)
+        registrar_latencia_chat("modelo", inicio_modelo)
+        inicio_finalizar = monotonic()
         resultado = finalizar_turno(mensaje_de_chat_completo(response, permite_herramientas=permite_busqueda))
+        registrar_latencia_chat("finalizar", inicio_finalizar)
+        inicio_memoria = monotonic()
         guardar_memorias_automaticas(pregunta)
+        registrar_latencia_chat("memoria", inicio_memoria)
         return resultado
 
     except RespuestaModeloIncompleta as exc:
