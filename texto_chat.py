@@ -56,6 +56,12 @@ def responder_conteo_texto(texto):
 
 # Limit generation validation to explicit creative writing requests.
 _CREAR = re.compile(r"^(?:aura[,: ]+|por favor[,: ]+|puedes\s+|quiero que\s+)*(?:escribe|escribir|redacta|redactar|crea|crear|genera|generar|comp[oó]n|compone|haz|hacer|inventa|dame)\b", re.I)
+# La petición puede mencionar un género dentro del tema de las fuentes solicitadas.
+_FUENTES_SOBRE = re.compile(
+    r"^(?:(?:aura|por favor)[,: ]+)*(?:dame|mu[eé]strame|comparte)"
+    r"\s+(?:(?:las|los|algunas|algunos)\s+)?(?:fuentes|referencias|enlaces)"
+    r"(?:\s+(?:primarias|originales|fiables|verificables|documentales|acad[eé]micas))?"
+    r"\s+(?:sobre|acerca de|para verificar|para contrastar)\b", re.I)
 _CLASE = re.compile(r"\b(?:frase|oraci[oó]n|p[aá]rrafo|texto|poema|cuento|relato|historia|lipograma|acrostico|acr[oó]stico|noticia ficticia)\b", re.I)
 _PROHIBIDA = re.compile(r"""(?:sin\s+(?:usar\s+|utilizar\s+|incluir\s+|emplear\s+)?(?:la\s+)?letra\s+|ni\s+(?:la\s+)?letra\s+|(?:prohibid[ao]|evita)\s+(?:usar\s+)?(?:la\s+)?letra\s+)["'«“]?([^\W\d_])["'»”]?(?!\w)""", re.I)
 _EXACTAS = re.compile(r"\b(?:exactamente\s+(\d{1,4})\s+palabras|(?:de|con)\s+(\d{1,4})\s+palabras(?:\s+exactas)?(?!\s+(?:o|como|aproximadamente)))\b", re.I)
@@ -87,6 +93,8 @@ def restriccion_creativa(texto):
 
 def ejercicio_textual(texto):
     texto = normal(texto.strip().lstrip("¿"))
+    if _FUENTES_SOBRE.match(texto):
+        return False
     return bool(restriccion_creativa(texto) or
                 (_CREAR.match(texto) and _CLASE.search(texto)) or
                 re.match(r"(?:traduce|corrige|reescribe|resume|invierte|deletrea|cuenta|analiza)\b.*(?:frase|palabra|texto|oraci[oó]n|letras?)\b", texto, re.I|re.S))

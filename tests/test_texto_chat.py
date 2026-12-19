@@ -1,4 +1,5 @@
 import unittest
+from fuentes_chat import pedido_fuentes
 from texto_chat import responder_conteo_texto, restriccion_creativa, requiere_busqueda_directa, ejercicio_textual
 
 class TextoChat(unittest.TestCase):
@@ -33,6 +34,15 @@ class TextoChat(unittest.TestCase):
         self.assertIsNone(restriccion_creativa('¿Qué es un lipograma?'))
         self.assertEqual(restriccion_creativa('Escribe un texto de 7 palabras').total, 7)
         self.assertFalse(restriccion_creativa('Escribe una frase sin la letra n').errores('El caño'))
+    def test_fuentes_sobre_un_tema_con_vocabulario_creativo(self):
+        for consulta in ("Dame las fuentes sobre la historia de la navegación",
+                         "Por favor, dame referencias académicas acerca de un poema"):
+            self.assertFalse(ejercicio_textual(consulta))
+            self.assertEqual(pedido_fuentes(consulta), (True, False))
+        creativo = "Dame un cuento que empiece con «dame las fuentes sobre la historia»"
+        self.assertTrue(ejercicio_textual(creativo))
+        self.assertFalse(requiere_busqueda_directa(creativo))
+
     def test_web(self):
         for q in ['Dame las noticias de hoy', 'Busca en internet la última versión', 'Clima de hoy en Newark']:
             self.assertTrue(requiere_busqueda_directa(q), q)
