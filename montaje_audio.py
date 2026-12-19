@@ -80,8 +80,6 @@ def intervalos_audio(datos, tasa):
 
 
 def generar_srt(video, cliente, destino):
-    if cliente is None:
-        raise HTTPException(503, "La transcripción no está configurada.")
     wav = destino.with_suffix(".wav")
     ejecutar(["-v","error","-y","-i",str(video),"-map","0:a:0","-vn",
               "-ac","1","-ar","16000","-c:a","pcm_s16le",str(wav)], tiempo=35)
@@ -89,6 +87,10 @@ def generar_srt(video, cliente, destino):
         tasa = archivo.getframerate()
         audio = np.frombuffer(archivo.readframes(archivo.getnframes()),dtype="<i2")
     segmentos = list(intervalos_audio(audio,tasa))
+    if not segmentos:
+        return False
+    if cliente is None:
+        raise HTTPException(503, "La transcripción no está configurada.")
     lector = cliente.with_options(timeout=45, max_retries=0).audio.transcriptions
     modelo = os.getenv("AURA_STT_MODEL", "gpt-transcribe")
 
@@ -125,7 +127,7 @@ def finalizar_audio(video, carpeta, cliente, texto, duracion, con_musica, con_su
     """Transcribe antes de añadir música; conserva el video sin recodificar."""
     srt = carpeta/"subtitulos.srt"
     hay_subtitulos = generar_srt(video, cliente, srt) if con_subtitulos else False
-    if con_subtitulos and not hay_subtitulos:
+    if con_subtitulos and not hay_subtitulos and re.search(r"\bsubt[ií]tulos?\b", texto, re.I):
         raise HTTPException(422, "No se detectó voz clara para subtitular. Puedes pedir el montaje sin subtítulos.")
     if not con_musica and not hay_subtitulos:
         return video
