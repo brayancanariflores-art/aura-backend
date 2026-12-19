@@ -269,6 +269,9 @@ def requiere_busqueda_directa(texto):
     t = re.sub(r"^(?:aura[, :]+|por favor[, :]+)+", "", t)
     if re.search(r"\b(?:busca|buscar|investiga|consulta|navega)\b.{0,100}\b(?:internet|web|en linea|fuentes externas)\b", t):
         return True
+    # A direct request to analyze external sources is not a local project analysis.
+    if re.match(r"(?:analiza|analizar|analice|examina|examina[r]?|revisa)\s+(?:en|por)\s+(?:internet|la web|la red)\b", t):
+        return True
     # Definitions and quoted expressions are not a request for live news.
     if re.match(r"(?:que significa|define|explica el significado|como se (?:escribe|pronuncia))\b", t):
         return False

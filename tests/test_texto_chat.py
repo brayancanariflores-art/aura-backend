@@ -32,6 +32,9 @@ class TextoChat(unittest.TestCase):
         self.assertTrue(requiere_busqueda_directa("Contrasta la cronología del siglo XVI y esa tecnología."))
         self.assertFalse(requiere_busqueda_directa("Imagina una historia sobre un invento en el siglo XVI"))
         self.assertFalse(requiere_busqueda_directa("¿Qué significa «noticias de hoy»?"))
+        self.assertTrue(requiere_busqueda_directa("Analiza en internet las noticias de hoy sobre Proyecto Ejemplo."))
+        self.assertFalse(requiere_busqueda_directa("Analiza cómo funciona internet."))
+        self.assertFalse(requiere_busqueda_directa("Sin internet, analiza las noticias de hoy como texto."))
 
     def test_invertir_literal_con_acentos(self):
         from texto_chat import responder_conteo_texto
