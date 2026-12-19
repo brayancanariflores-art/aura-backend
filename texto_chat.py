@@ -2,7 +2,7 @@
 import re
 import unicodedata
 from dataclasses import dataclass
-from fuentes_chat import pedido_fuentes
+from fuentes_chat import pedido_fuentes, pide_omitir_busqueda
 
 def normal(text):
     return unicodedata.normalize("NFC", text)
@@ -21,21 +21,21 @@ def clave(text):
 _CONTEO = re.compile(
     r"""^\s*¿?\s*(?:cu[aá]ntas\s+(palabras|letras)\s+(?:hay|contiene|tiene)\s+(?:en\s+)?|(?:cuenta|contar|calcula)\s+(?:las\s+|el\s+n[uú]mero\s+de\s+)?(palabras|letras)\s+(?:de\s+|en\s+)?)"""
     r"""(?:(?:la|el|esta|este)\s+(?:frase|texto|palabra|oraci[oó]n)\s*)?"""
-    r"""(?::\s*([^\n]+(?:\n[^\n]+)*)|[«“"'](.+?)[»”"']\s*[?.!]?|(?:(?:la|esta)\s+palabra\s+)?([^\W\d_]+)\s*[?.!]?)\s*$""", re.I | re.S)
+    r"""(?::\s*([^\n]+(?:\n[^\n]+)*)|(?:"([^"]+)"|“([^”]+)”|«([^»]+)»|'([^']+)')\s*[?.!]?|(?:(?:la|esta)\s+palabra\s+)?([^\W\d_]+)\s*[?.!]?)\s*$""", re.I | re.S)
 
-_INVERTIR = re.compile(r"""^\s*(?:invierte|escribe\s+al\s+rev[eé]s)\s+(?:["'«“]([^\W\d_]+)["'»”]|la\s+palabra\s+([^\W\d_]+)|la\s+palabra\s+["'«“]([^\W\d_]+)["'»”])\s*[.!]?\s*$""", re.I)
+_INVERTIR = re.compile(r"^\s*(?:invierte|escribe\s+al\s+rev[eé]s)\s+la\s+palabra\s+([^\W\d_]+)\s*[.!]?\s*$", re.I)
 
 _INVERTIR_LITERAL = re.compile(
-    r"""(?:escribe|invierte|pon)\s+la\s+palabra\s+["'«“]?([^\W\d_]+)["'»”]?"""
+    r"""(?:escribe|invierte|pon)\s+la\s+palabra\s+(?:"([^\W\d_]+)"|“([^\W\d_]+)”|«([^\W\d_]+)»|'([^\W\d_]+)'|([^\W\d_]+))"""
     r"""\s+(?:completamente\s+)?(?:al\s+rev[eé]s|en\s+orden\s+inverso)"""
     r"""(?:,?\s+(?:conservando|dejando|manteniendo)\s+la\s+tilde(?:\s+exactamente)?\s+en\s+la\s+misma\s+letra)?[.!]?""",
     re.I,
 )
 
 _INVERTIR_FRASE = re.compile(
-    r"""(?:invierte|escribe al rev[eé]s)\s+(?:la frase\s+|el texto\s+)?"""
+    r"""(?:invierte|escribe al rev[eé]s)\s+(?:la frase\s+|el texto\s+|la palabra\s+)?"""
     r"""(?:"([^"]+)"|“([^”]+)”|«([^»]+)»|'([^']+)')"""
-    r"""\s+(letra por letra|car[aá]cter por car[aá]cter|palabra por palabra)[.!?]?""",
+    r"""(?:\s+(letra por letra|car[aá]cter por car[aá]cter|palabra por palabra))?[.!?]?""",
     re.I | re.S)
 
 def responder_conteo_texto(texto):
@@ -43,23 +43,23 @@ def responder_conteo_texto(texto):
     frase = _INVERTIR_FRASE.fullmatch(texto)
     if frase:
         dato = next(x for x in frase.groups()[:-1] if x is not None)
-        if frase[5].casefold() == "palabra por palabra":
+        if (frase[5] or "").casefold() == "palabra por palabra":
             # Reverse tokens while keeping the original whitespace positions.
             tokens = iter(reversed(re.findall(r"\S+", dato)))
             return re.sub(r"\S+", lambda _: next(tokens), dato)
         return dato[::-1]
     literal = _INVERTIR_LITERAL.fullmatch(texto)
     if literal:
-        return literal[1][::-1]
+        return next(x for x in literal.groups() if x is not None)[::-1]
     inv = _INVERTIR.fullmatch(texto)
     if inv:
-        return (inv[1] or inv[2] or inv[3])[::-1]
+        return inv[1][::-1]
     m = _CONTEO.fullmatch(normal(texto))
     if not m:
         return None
     tipo = (m[1] or m[2]).casefold()
     # An unquoted single word is only unambiguous for a letter count.
-    if m[5] is not None and tipo != "letras":
+    if m[8] is not None and tipo != "letras":
         return None
     dato = next(x for x in m.groups()[2:] if x is not None)
     if m[3] is not None:
@@ -67,7 +67,12 @@ def responder_conteo_texto(texto):
         if len(dato) >= 2 and (dato[0], dato[-1]) in {('"','"'), ("'","'"), ("«","»"), ("“","”")}:
             dato = dato[1:-1]
     items = palabras(dato) if tipo == "palabras" else letras(dato)
-    return f"Total: {len(items)} {tipo}."
+    total = f"Total: {len(items)} {tipo}."
+    if tipo == "letras" and len(items) <= 500:
+        secuencia = " – ".join(items) or "ninguna"
+        posiciones = ", ".join(str(i) for i in range(1, len(items)+1)) or "ninguna"
+        return f"Secuencia: {secuencia}.\nPosiciones: {posiciones}.\n{total}"
+    return total
 
 # Limit generation validation to explicit prose requests.
 _CREAR = re.compile(r"^(?:aura[,: ]+|por favor[,: ]+|puedes\s+|quiero que\s+)*(?:escribe|escribir|redacta|redactar|crea|crear|genera|generar|comp[oó]n|compone|haz|hacer|inventa|dame)\b", re.I)
@@ -258,12 +263,27 @@ def ejercicio_textual(texto):
 
 # Only bypass the model for explicit searches or unmistakable current requests.
 def requiere_busqueda_directa(texto):
-    if ejercicio_textual(texto):
+    if ejercicio_textual(texto) or pide_omitir_busqueda(texto):
         return False
     t = clave(texto.strip().lstrip("¿¡"))
     t = re.sub(r"^(?:aura[, :]+|por favor[, :]+)+", "", t)
     if re.search(r"\b(?:busca|buscar|investiga|consulta|navega)\b.{0,100}\b(?:internet|web|en linea|fuentes externas)\b", t):
         return True
+    # A direct request to analyze external sources is not a local project analysis.
+    if re.match(r"(?:analiza|analizar|analice|examina|examina[r]?|revisa)\s+(?:en|por)\s+(?:internet|la web|la red)\b", t):
+        return True
+    # Definitions and quoted expressions are not a request for live news.
+    if re.match(r"(?:que significa|define|explica el significado|como se (?:escribe|pronuncia))\b", t):
+        return False
+    # Clear requests to establish an invention's chronology need evidence.
+    # Hypotheses/fiction and the existing no-web preference stay local.
+    if not re.search(r"\b(?:imagina|supongamos|ficcion|cuento|historia ficticia)\b", t):
+        contraste = bool(re.search(r"\b(?:premisa falsa|anacronismo|anacronico|verifica|contrasta|comprueba)\b", t)
+                         and re.search(r"\b(?:siglo|viaje|historia|invent[oa]|tecnologia|epoca|cronologia)\b", t))
+        fecha_invento = bool(re.match(r"(?:cuando|en que ano|en que siglo|en que fecha) (?:se )?"
+                                     r"(?:invento|inventaron|creo|crearon|aparecio|introdujo)\b", t))
+        if contraste or fecha_invento:
+            return True
     # Duration/historical meaning is not a live weather/news query. Explicit
     # online requests above still take precedence.
     if re.match(
@@ -275,4 +295,3 @@ def requiere_busqueda_directa(texto):
         r"(?:(?:dime|dame|muestrame|quiero(?: saber)?|cuales son|que hay de|que paso en|busca|buscar)\s+)?"
         r"(?:(?:las |los |el |la )?(?:ultimas? noticias|noticias(?: recientes)?|pronostico|clima|tiempo|trafico|cotizacion|precio actual|resultados recientes)"
         r"(?:\b.*)|(?:que (?:noticias|tiempo|clima) hay\b.*))$", t, re.S))
-

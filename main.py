@@ -86,6 +86,7 @@ from promedio_chat import responder_promedio
 from ecuaciones_lineales import responder_ecuacion_lineal
 from conteo_letras import responder_conteo_letras
 from logica_chat import HERRAMIENTA_LOGICA, pide_logica_proposicional, resolver_logica
+from calculo_chat import HERRAMIENTA_CALCULO, pide_calculo, resolver_calculo
 from texto_chat import (responder_conteo_texto, restriccion_creativa,
                         ejercicio_textual, requiere_busqueda_directa, generar_texto_verificado)
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
@@ -4448,7 +4449,9 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         # Un ejercicio proposicional no necesita enviar sus premisas a internet.
         logica_local = bool(not proyecto_actual and not proyecto_ambiguo and not ejercicio_local
                             and not requiere_web and not mostrar_fuentes and pide_logica_proposicional(pregunta))
-        permite_busqueda = not (ejercicio_local or analisis_local or logica_local or pide_omitir_busqueda(pregunta))
+        calculo_local = bool(not proyecto_actual and not proyecto_ambiguo and not ejercicio_local
+                             and not logica_local and not requiere_web and not mostrar_fuentes and pide_calculo(pregunta))
+        permite_busqueda = not (ejercicio_local or analisis_local or logica_local or calculo_local or pide_omitir_busqueda(pregunta))
         if permite_busqueda and (requiere_web or mostrar_fuentes):
             respuesta_web = web_search(pregunta, ahora)
             guardar_en_historial("user", pregunta)
@@ -4503,7 +4506,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     "Evita usar «estoy aquí» como muletilla o encadenar variantes de la misma oferta. "
                     "Si ya ofreciste algo y la persona acepta, hazlo. Cuando la respuesta ya esté completa, "
                     "termina ahí. Haz una pregunta breve si ayuda a entender lo que la persona quiere contar. "
-                    "Antes de explicar un hecho comprueba la premisa; si la corriges, no la sustituyas por datos no sustentados. "
+                    "Antes de explicar un hecho comprueba si la premisa es real, falsa, hipotética o no verificable. "
+                    "En cronología histórica, contrasta la fecha del hecho, la invención y su disponibilidad; si tienes duda y la búsqueda está permitida, usa fuentes, no añadas ejemplos anacrónicos sin evidencia. "
                     "En historia verifica la cronología de los detalles adicionales o expresa incertidumbre; no inventes fuentes. "
                     "En lógica separa las condiciones dadas de las inferencias y no afirmes una solución única si hay alternativas compatibles. "
                     "En porcentajes sucesivos comprueba la base de cada periodo antes de combinar los cambios. "
@@ -4582,6 +4586,10 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 "representar fielmente cada premisa, no la respuesta supuesta. "
                 "Si no es formalizable o faltan datos, envía una lista de premisas vacía en vez de inventar datos; "
                 "el servidor indicará que no se pudo verificar."})
+        if calculo_local:
+            messages.append({"role":"system","content":"Usa resolver_calculo para las operaciones cuantitativas que puedan expresarse en su gramática. "
+                "Cita datos literales y declara supuestos, especialmente el espacio muestral, base de porcentajes y ponderaciones. "
+                "Si no hay datos suficientes o no se puede expresar el cálculo, no inventes números."})
         messages.append({"role": "user", "content": pregunta})
 
         if pide_python_verificado(normal_pregunta):
@@ -4607,6 +4615,20 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                                  "No presentaré una conclusión como comprobada. "
                                  "Diagnóstico: " + diagnostico + ".",
                                  "verificacion_logica": {"estado": "sin_verificar", "diagnostico": diagnostico}}
+                guardar_en_historial("user", pregunta)
+                guardar_en_historial("assistant", resultado["respuesta"])
+                return resultado
+            if calculo_local:
+                try:
+                    llamadas = response_message.tool_calls or []
+                    if len(llamadas) != 1 or llamadas[0].function.name != "resolver_calculo":
+                        raise ValueError("no se recibió una fórmula verificable")
+                    resultado = resolver_calculo(llamadas[0].function.arguments, pregunta)
+                except (ValueError, TypeError, AttributeError) as error:
+                    diagnostico = str(error) if isinstance(error, ValueError) else "estructura de llamada inválida"
+                    resultado = {"respuesta":"No pude verificar un cálculo para este enunciado con el método disponible. "
+                                 "No presentaré un resultado numérico como comprobado. Diagnóstico: " + diagnostico + ".",
+                                 "verificacion_calculo":{"estado":"sin_verificar","diagnostico":diagnostico}}
                 guardar_en_historial("user", pregunta)
                 guardar_en_historial("assistant", resultado["respuesta"])
                 return resultado
@@ -4723,11 +4745,14 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         if logica_local:
             opciones.update(tools=[HERRAMIENTA_LOGICA],
                             tool_choice={"type": "function", "function": {"name": "resolver_logica"}})
+        elif calculo_local:
+            opciones.update(tools=[HERRAMIENTA_CALCULO],
+                            tool_choice={"type":"function","function":{"name":"resolver_calculo"}})
         elif permite_busqueda:
             opciones.update(tools=TOOLS, tool_choice="auto")
         if peticion.progresivo:
             return StreamingResponse(
-                generar_flujo_chat(opciones, finalizar_turno, pregunta, retener_borrador=logica_local),
+                generar_flujo_chat(opciones, finalizar_turno, pregunta, retener_borrador=(logica_local or calculo_local)),
                 media_type="application/x-ndjson",
                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
             )
@@ -4738,7 +4763,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         try:
             mensaje = mensaje_de_chat_completo(response, permite_herramientas=bool(opciones.get("tools")))
         except RespuestaModeloIncompleta:
-            if not logica_local:
+            if not (logica_local or calculo_local):
                 raise
             mensaje = recuperar_modelo_incompleto(opciones)
         resultado = finalizar_turno(mensaje)

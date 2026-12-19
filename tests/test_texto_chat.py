@@ -24,6 +24,18 @@ class TextoChat(unittest.TestCase):
         self.assertFalse(regla.errores("Nube clara"))
         self.assertTrue(regla.errores("Ñandú veloz"))
 
+    def test_ruta_cronologia_con_fuentes(self):
+        self.assertTrue(requiere_busqueda_directa("Premisa falsa: ¿por qué usó esa tecnología durante su segundo viaje?"))
+        self.assertTrue(requiere_busqueda_directa("¿En qué siglo se inventó el sextante?"))
+        self.assertFalse(requiere_busqueda_directa("Imagina un cuento de ficción sobre un viaje con una tecnología moderna."))
+        self.assertFalse(requiere_busqueda_directa("¿En qué siglo se inventó el sextante? Sin internet."))
+        self.assertTrue(requiere_busqueda_directa("Contrasta la cronología del siglo XVI y esa tecnología."))
+        self.assertFalse(requiere_busqueda_directa("Imagina una historia sobre un invento en el siglo XVI"))
+        self.assertFalse(requiere_busqueda_directa("¿Qué significa «noticias de hoy»?"))
+        self.assertTrue(requiere_busqueda_directa("Analiza en internet las noticias de hoy sobre Proyecto Ejemplo."))
+        self.assertFalse(requiere_busqueda_directa("Analiza cómo funciona internet."))
+        self.assertFalse(requiere_busqueda_directa("Sin internet, analiza las noticias de hoy como texto."))
+
     def test_invertir_literal_con_acentos(self):
         from texto_chat import responder_conteo_texto
         self.assertEqual(responder_conteo_texto("Escribe la palabra pingu\u0308ino al revés"), "oniügnip")
@@ -47,9 +59,15 @@ class TextoChat(unittest.TestCase):
             ('¿Cuántas letras hay en "cañón"?', 5, 'letras'),
         ]:
             with self.subTest(q=q):
-                self.assertEqual(responder_conteo_texto(q), f'Total: {n} {tipo}.')
+                r = responder_conteo_texto(q)
+                self.assertTrue(r.endswith(f'Total: {n} {tipo}.'))
+                if tipo == "letras":
+                    self.assertIn("Secuencia:", r)
+                    self.assertIn("Posiciones: " + ", ".join(map(str,range(1,n+1))) + ".", r)
         self.assertIsNone(responder_conteo_texto('¿Cuántas palabras hay en mi proyecto?'))
         self.assertIsNone(responder_conteo_texto('Cuántas r hay en strawberry'))
+        self.assertIsNone(responder_conteo_texto('¿Cuántas letras hay en "hola»?'))
+        self.assertIsNone(responder_conteo_texto('¿Cuántas letras hay en "hola" y traduce "mundo"?'))
     def test_reverse(self):
         self.assertEqual(responder_conteo_texto('Invierte la palabra ferrocarril'), 'lirracorref')
         self.assertEqual(responder_conteo_texto('Escribe al revés "cañón"'), 'nóñac')
@@ -116,6 +134,7 @@ class TextoChat(unittest.TestCase):
     def test_inversion_explicita_y_duracion(self):
         self.assertEqual(responder_conteo_texto('Invierte la frase «café  del sur» palabra por palabra'), 'sur  del café')
         self.assertEqual(responder_conteo_texto('Invierte la frase "café del sur" carácter por carácter'), 'rus led éfac')
+        self.assertEqual(responder_conteo_texto('Invierte la frase «café azul»'), 'luza éfac')
         self.assertIsNone(responder_conteo_texto('Invierte la frase "café del sur" palabra por palabra y tradúcela'))
         self.assertFalse(requiere_busqueda_directa("Dime el tiempo que tarda una pelota en caer"))
         self.assertTrue(requiere_busqueda_directa("Dime el tiempo de hoy en Newark"))
@@ -130,4 +149,3 @@ class TextoChat(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
