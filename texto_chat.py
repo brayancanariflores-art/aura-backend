@@ -264,6 +264,13 @@ def requiere_busqueda_directa(texto):
     t = re.sub(r"^(?:aura[, :]+|por favor[, :]+)+", "", t)
     if re.search(r"\b(?:busca|buscar|investiga|consulta|navega)\b.{0,100}\b(?:internet|web|en linea|fuentes externas)\b", t):
         return True
+    # A factual chronology check needs evidence, unlike a hypothetical exercise.
+    # Do not turn creative fiction or a request to avoid web into research.
+    if (not re.search(r"\b(?:imagina|supongamos|supongamos que|ficcion|cuento|historia ficticia|sin internet|sin buscar|no busques)\b", t)
+            and (re.search(r"\b(?:premisa falsa|anacronismo|anacronico)\b", t)
+                 and re.search(r"\b(?:siglo|viaje|historia|invento|tecnologia|epoca)\b",t)
+                 or re.match(r"(?:cuando|en que ano|en que siglo) (?:se )?(?:invento|inventaron|creo|crearon|aparecio|introdujo)\b",t))):
+        return True
     # Duration/historical meaning is not a live weather/news query. Explicit
     # online requests above still take precedence.
     if re.match(
@@ -275,4 +282,5 @@ def requiere_busqueda_directa(texto):
         r"(?:(?:dime|dame|muestrame|quiero(?: saber)?|cuales son|que hay de|que paso en|busca|buscar)\s+)?"
         r"(?:(?:las |los |el |la )?(?:ultimas? noticias|noticias(?: recientes)?|pronostico|clima|tiempo|trafico|cotizacion|precio actual|resultados recientes)"
         r"(?:\b.*)|(?:que (?:noticias|tiempo|clima) hay\b.*))$", t, re.S))
+
 

@@ -24,6 +24,12 @@ class TextoChat(unittest.TestCase):
         self.assertFalse(regla.errores("Nube clara"))
         self.assertTrue(regla.errores("Ñandú veloz"))
 
+    def test_ruta_cronologia_con_fuentes(self):
+        self.assertTrue(requiere_busqueda_directa("Premisa falsa: ¿por qué usó esa tecnología durante su segundo viaje?"))
+        self.assertTrue(requiere_busqueda_directa("¿En qué siglo se inventó el sextante?"))
+        self.assertFalse(requiere_busqueda_directa("Imagina un cuento de ficción sobre un viaje con una tecnología moderna."))
+        self.assertFalse(requiere_busqueda_directa("¿En qué siglo se inventó el sextante? Sin internet."))
+
     def test_invertir_literal_con_acentos(self):
         from texto_chat import responder_conteo_texto
         self.assertEqual(responder_conteo_texto("Escribe la palabra pingu\u0308ino al revés"), "oniügnip")
@@ -130,4 +136,5 @@ class TextoChat(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
 
