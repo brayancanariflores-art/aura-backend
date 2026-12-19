@@ -385,6 +385,12 @@ class Ejecuciones:
         def recuperar_una(operacion, clave):
             try:
                 return operacion(clave)
+            except sqlite3.OperationalError as error:
+                codigo = getattr(error, 'sqlite_errorcode', 0) or 0
+                if (codigo & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                logger.warning('La recuperación de una ejecución quedó pendiente por contención en SQLite.')
+                return None
             except (json.JSONDecodeError, AlcanceInvalido):
                 # La transacción de este proyecto ya se revirtió. Los demás siguen su turno.
                 logger.warning('Se omitió una ejecución con datos guardados ilegibles durante la recuperación.')
