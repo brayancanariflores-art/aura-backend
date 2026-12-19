@@ -1,4 +1,5 @@
 """Ejecuciones durables de comprobaciones locales previamente autorizadas."""
+import asyncio
 import json
 import logging
 import sqlite3
@@ -374,7 +375,7 @@ class Ejecuciones:
         with self.conectar() as db:
             self._comenzar_escritura(db)
             fila = self._fila(db, eid)
-            if fila['estado'] != 'activa':
+            if fila['modo'] != 'continuo' or fila['estado'] != 'activa':
                 return False
             self._comprobar(db, fila)
             return True
@@ -415,15 +416,36 @@ class Ejecuciones:
                 return None
 
         with self.conectar() as db:
-            esperas = db.execute("SELECT proyecto FROM ejecuciones_proyecto WHERE estado='espera_requisitos'").fetchall()
+            esperas = db.execute("SELECT proyecto FROM ejecuciones_proyecto WHERE modo='continuo' AND estado='espera_requisitos'").fetchall()
         for proyecto, in esperas:
             recuperar_una(self._comprobar_espera, proyecto)
         with self.conectar() as db:
-            ids = db.execute("SELECT id FROM ejecuciones_proyecto WHERE estado='activa'").fetchall()
+            ids = db.execute("SELECT id FROM ejecuciones_proyecto WHERE modo='continuo' AND estado='activa'").fetchall()
         pendientes = [eid for eid, in ids]
         while pendientes:
             # Una ronda por proyecto deja avanzar a los demás antes de un reintento.
             pendientes = [eid for eid in pendientes if recuperar_una(self.paso, eid)]
+
+    async def recuperar_en_servicio(self, detener, *, intervalo=60):
+        """Recuperación local serializada durante la vida del servidor.
+
+        No inicia proyectos ni usa el modelo. La base decide qué sigue autorizado
+        en cada paso, incluso si llegaron decisiones mientras se esperaba.
+        """
+        if intervalo <= 0:
+            raise ValueError('Intervalo de recuperación inválido')
+        while not detener.is_set():
+            try:
+                await asyncio.to_thread(self.recuperar)
+            except Exception as error:
+                # Por ejemplo, un bloqueo al enumerar las ejecuciones. El fallo
+                # no acredita ningún avance; vuelve a consultar en la siguiente ronda.
+                logger.warning('Recuperación de ejecuciones pendiente (%s). Se reintentará.',
+                               type(error).__name__)
+            try:
+                await asyncio.wait_for(detener.wait(), timeout=intervalo)
+            except TimeoutError:
+                continue
 
     def control(self, eid, accion, revision):
         with self.conectar() as db:

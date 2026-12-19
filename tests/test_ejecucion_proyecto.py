@@ -122,6 +122,104 @@ class EjecucionProyecto(unittest.TestCase):
         self.assertEqual(motor.obtener('tres')['estado'], 'espera_decision')
         self.assertEqual(len(self.llamadas), 2)
 
+    def test_recuperacion_en_servicio_retoma_contencion_sin_reiniciar(self):
+        import asyncio
+        motor = self.motor
+        motor.crear('activa', 'Ruta', 'continuo', self.alcance[:1])
+        motor.crear('espera', 'Bodega', 'continuo', self.alcance[:1])
+        motor.crear('supervisada', 'Control', 'supervisado', self.alcance[:1])
+        motor.crear('pausada', 'Pausa', 'continuo', self.alcance[:1])
+        motor.control('pausada', 'pausar', 0)
+        verificar = motor.verificar
+        motor.verificar = lambda p, a: [{**a[0], 'veredicto': 'registro_no_disponible',
+            'evidencia_sqlite': None, 'motivo': 'requisitos_pendientes',
+            'requisitos_faltantes': [{'tarea_id': 'previa', 'estado': 'pendiente'}]}]
+        motor.paso('espera')
+        motor.verificar = verificar
+        motor.conectar = lambda: sqlite3.connect(self.db, timeout=0)
+
+        async def escenario():
+            parar = asyncio.Event()
+            primera = asyncio.Event()
+            segunda = asyncio.Event()
+            original = motor.recuperar
+            intentos = []
+            bucle = asyncio.get_running_loop()
+
+            def recuperar():
+                intentos.append(1)
+                try:
+                    original()
+                finally:
+                    if len(intentos) == 1:
+                        bucle.call_soon_threadsafe(primera.set)
+                    else:
+                        bucle.call_soon_threadsafe(parar.set)
+                        bucle.call_soon_threadsafe(segunda.set)
+
+            motor.recuperar = recuperar
+            with sqlite3.connect(self.db) as escritor:
+                escritor.execute('BEGIN EXCLUSIVE')
+                tarea = asyncio.create_task(motor.recuperar_en_servicio(parar, intervalo=0.03))
+                try:
+                    await asyncio.wait_for(primera.wait(), 2)
+                    self.assertFalse(self.llamadas)
+                    escritor.rollback()
+                    await asyncio.wait_for(segunda.wait(), 2)
+                    self.assertEqual(motor.obtener('activa')['estado'], 'finalizada')
+                    self.assertEqual(motor.obtener('espera')['estado'], 'finalizada')
+                    self.assertEqual(motor.obtener('supervisada')['estado'], 'espera_decision')
+                    self.assertEqual(motor.obtener('pausada')['estado'], 'pausada')
+                    self.assertCountEqual(self.llamadas, [('Ruta','ejemplo-a'), ('Bodega','ejemplo-a')])
+                finally:
+                    escritor.rollback()
+                    parar.set()
+                    await asyncio.wait_for(tarea, 2)
+            self.assertEqual(len(intentos), 2)
+
+        asyncio.run(escenario())
+
+    def test_ciclo_de_vida_arranca_y_detiene_recuperacion_en_servicio(self):
+        import ast
+        import asyncio
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        ruta = Path(__file__).resolve().parents[1] / 'main.py'
+        lifecycle = next(n for n in ast.parse(ruta.read_text()).body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == 'vida_aplicacion')
+        llamadas = []
+
+        async def probar():
+            arranque = asyncio.Event()
+            async def recuperar(detener):
+                llamadas.append('inicio')
+                arranque.set()
+                await detener.wait()
+                llamadas.append('fin')
+
+            env = dict(asyncio=asyncio, asynccontextmanager=asynccontextmanager, Path=Path,
+                       DATA_DIR=str(self.db.parent),
+                       ejecuciones=SimpleNamespace(recuperar_en_servicio=recuperar),
+                       recuperar_espacios=lambda ruta: llamadas.append(ruta.name))
+            exec(compile(ast.Module(body=[lifecycle], type_ignores=[]), str(ruta), 'exec'), env)
+            async with env['vida_aplicacion'](None):
+                await asyncio.wait_for(arranque.wait(), timeout=2)
+                self.assertNotIn('fin', llamadas)
+            self.assertCountEqual(llamadas, ['inicio','fin','espacios.sqlite3'])
+
+        asyncio.run(probar())
+
+    def test_reanudacion_automatica_no_acredita_modo_supervisado_incoherente(self):
+        motor = self.motor
+        motor.crear('uno', 'Ruta', 'supervisado', self.alcance)
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE ejecuciones_proyecto SET estado='activa' WHERE id='uno'")
+        self.assertFalse(motor.paso('uno'))
+        motor.recuperar()
+        self.assertEqual(self.llamadas, [])
+        self.assertEqual(motor.obtener('uno')['revision'], 0)
+
     def test_reinicio_aisla_un_alcance_ilegible_en_activa_o_espera(self):
         casos = [('[', 0), ('[]', 0), ('{}', 0),
                  (json.dumps([self.alcance[0], {}]), 0),

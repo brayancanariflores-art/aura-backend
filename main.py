@@ -43,11 +43,13 @@ logger = logging.getLogger("aura")
 
 @asynccontextmanager
 async def vida_aplicacion(app):
-    recuperacion = asyncio.gather(asyncio.to_thread(ejecuciones.recuperar),
+    detener_recuperacion = asyncio.Event()
+    recuperacion = asyncio.gather(ejecuciones.recuperar_en_servicio(detener_recuperacion),
                                   asyncio.to_thread(recuperar_espacios, Path(DATA_DIR) / 'espacios.sqlite3'))
     try:
         yield
     finally:
+        detener_recuperacion.set()
         await recuperacion
 
 
