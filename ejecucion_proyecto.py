@@ -150,10 +150,12 @@ class Ejecuciones:
         eventos = db.execute('SELECT revision,evento,detalle,creado FROM historial_ejecucion WHERE ejecucion=? ORDER BY revision',
                              (fila['id'],)).fetchall()
         historial = [{**dict(e), 'detalle': json.loads(e['detalle'])} for e in eventos]
-        anticipados = {e['detalle']['paso'] for e in historial if e['evento'] == 'verificado_durante_espera'}
+        anticipados = self._anticipados_vigentes((e['evento'], e['detalle']) for e in historial)
         return {**dict(fila), 'alcance': alcance, 'historial': historial,
                 'evidencias': [e['detalle'] for e in historial if 'veredicto' in e['detalle']],
-                'pendientes': [p for n, p in enumerate(alcance, 1) if n > fila['siguiente'] and n not in anticipados],
+                'pendientes': [p for n, p in enumerate(alcance, 1) if n > fila['siguiente']
+                               and (fila['modo'] == 'supervisado' or n == fila['siguiente'] + 1 or n not in anticipados)],
+                'pendientes_revalidacion': sorted(n for n in anticipados if n > fila['siguiente']),
                 'propuesta': ('Revisa las evidencias. ¿Autorizas otro proyecto o alcance?'
                               if fila['estado'] == 'finalizada' else None),
                 'requiere_autorizacion_otro_proyecto': True}
@@ -190,9 +192,11 @@ class Ejecuciones:
             paso = alcance[indice]
             if self._comprobacion_actual(fila, paso).get('revision_propuesta') != destino:
                 raise HTTPException(409, 'La revisión propuesta ya no permite verificar este paso.')
-            anticipados = self._anticipados(db, fila)
+            # También se van a releer los pasos anticipados aún no recorridos.
+            # Inclúyelos en la vista previa y en la misma decisión explícita;
+            # no se cambia la revisión que acredita su evidencia histórica.
             pasos = [n for n, p in enumerate(alcance[indice:], indice + 1)
-                     if n not in anticipados and p.get('diagrama') == paso['diagrama']]
+                     if p.get('diagrama') == paso['diagrama']]
             detalle = {'pasos': pasos, 'origen': paso['diagrama']['revision'], 'destino': destino}
             if not confirmar:
                 return {'estado': 'vista_previa', 'revision': revision, **detalle}
@@ -275,10 +279,28 @@ class Ejecuciones:
             evidencia['requisitos_faltantes'] = dato['requisitos_faltantes']
         return evidencia
 
+    @staticmethod
+    def _anticipados_vigentes(eventos):
+        # Conserva el historial: la anticipación puede dejar de estar vigente
+        # cuando su evidencia cambia o se requiere una nueva decisión humana.
+        vigentes = set()
+        for evento, detalle in eventos:
+            if evento not in ('verificado_durante_espera', 'anticipacion_invalidada', 'anticipacion_revalidada'):
+                continue
+            if (not isinstance(detalle, dict) or type(detalle.get('paso')) is not int
+                    or not 1 <= detalle['paso'] <= 20):
+                raise AlcanceInvalido('Anticipación guardada ilegible')
+            if evento == 'verificado_durante_espera':
+                vigentes.add(detalle['paso'])
+            else:
+                vigentes.discard(detalle['paso'])
+        return vigentes
+
     def _anticipados(self, db, fila):
-        filas = db.execute("""SELECT detalle FROM historial_ejecucion
-            WHERE ejecucion=? AND evento='verificado_durante_espera'""", (fila['id'],))
-        return {json.loads(detalle)['paso'] for detalle, in filas}
+        filas = db.execute("""SELECT evento,detalle FROM historial_ejecucion WHERE ejecucion=?
+            AND evento IN ('verificado_durante_espera','anticipacion_invalidada','anticipacion_revalidada')
+            ORDER BY revision""", (fila['id'],))
+        return self._anticipados_vigentes((evento, json.loads(detalle)) for evento, detalle in filas)
 
     def _revisar_independientes(self, db, fila, alcance):
         indice = fila['siguiente']
@@ -319,8 +341,19 @@ class Ejecuciones:
         indice = fila['siguiente']
         if type(indice) is not int or not 0 <= indice < len(alcance):
             raise AlcanceInvalido('Posición fuera del alcance guardado')
+        # Lee las anticipaciones antes de hacer cualquier comprobación.
+        # Un historial ilegible no puede acreditar resultados ni detener otros proyectos.
+        anticipados = self._anticipados(db, fila)
+        if any(n > len(alcance) for n in anticipados):
+            raise AlcanceInvalido('Anticipación fuera del alcance guardado')
         afirmacion = alcance[indice]
         evidencia = self._evidencia_paso(fila, afirmacion)
+        era_anticipado = indice + 1 in anticipados
+        if era_anticipado and evidencia['veredicto'] != 'verificada':
+            # No borra el registro original: conserva el contraste que lo invalidó.
+            self._registrar(db, fila, fila['estado'], indice, 'anticipacion_invalidada',
+                            {'paso': indice + 1, 'evidencia_actual': evidencia})
+            fila = self._fila(db, fila['id'])
         if evidencia.get('motivo') == 'registro_ocupado' and fila['modo'] == 'continuo':
             ultimo, = db.execute('SELECT evento FROM historial_ejecucion WHERE ejecucion=? AND revision=?',
                                  (fila['id'], fila['revision'])).fetchone()
@@ -346,12 +379,13 @@ class Ejecuciones:
                 self._revisar_independientes(db, self._fila(db, fila['id']), alcance)
             return
         siguiente = indice + 1
-        anticipados = self._anticipados(db, fila)
-        while siguiente + 1 in anticipados:
-            siguiente += 1
         estado = 'activa' if fila['modo'] == 'continuo' else 'espera_decision'
+        # Al avanzar en orden se comprueba un paso por turno. Una anticipación
+        # es evidencia histórica, no permiso para saltar la lectura vigente.
+        # Así se respetan pausas, reinicios y aprobaciones supervisadas.
+        evento = 'anticipacion_revalidada' if era_anticipado else 'estado_comprobado'
         self._registrar(db, fila, 'finalizada' if siguiente == len(alcance) else estado,
-                        siguiente, 'estado_comprobado', evidencia)
+                        siguiente, evento, evidencia)
 
     @staticmethod
     def _comenzar_escritura(db):

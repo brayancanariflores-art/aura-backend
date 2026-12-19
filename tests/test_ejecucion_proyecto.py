@@ -461,6 +461,108 @@ class EjecucionProyecto(unittest.TestCase):
         self.assertEqual(final['estado'], 'espera_requisitos')
         self.assertEqual([e['tarea_id'] for e in final['evidencias']], ['en_espera', 'revision', 'publicacion'])
 
+    def test_anticipacion_no_acredita_un_estado_que_cambio_durante_espera(self):
+        ref = {'revision': 'ejemplo', 'bloque': 1}
+        pasos = [dict(tarea_id=t, estado_afirmado='pendiente', diagrama=ref)
+                 for t in ('dependiente', 'independiente')]
+        lista = self.db.with_name('tareas-prueba.db')
+        with sqlite3.connect(lista) as db:
+            db.execute('CREATE TABLE tareas (id TEXT PRIMARY KEY, estado TEXT)')
+            db.executemany('INSERT INTO tareas VALUES (?,?)',
+                           [('previa','pendiente'), ('dependiente','pendiente'), ('independiente','pendiente')])
+
+        def lector(proyecto, afirmaciones):
+            self.assertEqual(proyecto, 'Ruta')
+            paso, = afirmaciones
+            tid = paso['tarea_id']
+            self.llamadas.append((proyecto, tid))
+            with sqlite3.connect(lista) as db:
+                estados = dict(db.execute('SELECT id, estado FROM tareas'))
+            if tid == 'dependiente' and estados['previa'] == 'pendiente':
+                return [{**paso, 'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
+                         'motivo': 'requisitos_pendientes',
+                         'requisitos_faltantes': [{'tarea_id': 'previa', 'estado': 'pendiente'}]}]
+            observado = estados[tid]
+            return [{**paso, 'evidencia_sqlite': {'id': tid, 'estado': observado},
+                     'veredicto': 'verificada' if observado == paso['estado_afirmado'] else 'contradicha_por_sqlite',
+                     'tareas_previas': []}]
+
+        motor = self.motor
+        motor.verificar = lector
+        motor.crear('uno', 'Ruta', 'continuo', pasos)
+        motor.recuperar()
+        espera = motor.obtener('uno')
+        self.assertEqual(espera['estado'], 'espera_requisitos')
+        self.assertEqual([p['tarea_id'] for p in espera['pendientes']], ['dependiente'])
+        self.assertEqual(espera['pendientes_revalidacion'], [2])
+        with sqlite3.connect(lista) as db:
+            db.execute("UPDATE tareas SET estado='completada' WHERE id IN ('previa','independiente')")
+        # Reinicio: no debe dar por vigente la antigua evidencia de la tarea independiente.
+        motor = Ejecuciones(motor.conectar, lector)
+        motor.recuperar()
+        bloqueo = motor.obtener('uno')
+        self.assertEqual((bloqueo['estado'], bloqueo['siguiente']), ('bloqueada', 1))
+        self.assertEqual([p['tarea_id'] for p in bloqueo['pendientes']], ['independiente'])
+        self.assertEqual(bloqueo['pendientes_revalidacion'], [])
+        self.assertTrue(any(e['evento'] == 'anticipacion_invalidada' for e in bloqueo['historial']))
+        self.assertEqual(bloqueo['evidencias'][-1]['veredicto'], 'contradicha_por_sqlite')
+        self.assertEqual(bloqueo['evidencias'][-1]['estado_observado'], 'completada')
+        reparada = motor.corregir('uno', 2, 'completada', bloqueo['revision'], True)
+        motor.control('uno', 'reanudar', reparada['revision'])
+        motor.recuperar()
+        self.assertEqual(motor.obtener('uno')['estado'], 'finalizada')
+        self.assertTrue(motor.obtener('uno')['requiere_autorizacion_otro_proyecto'])
+
+    def test_supervision_no_revalida_anticipados_sin_decision(self):
+        ref = {'revision': 'ejemplo', 'bloque': 1}
+        pasos = [dict(tarea_id=t, estado_afirmado='pendiente', diagrama=ref)
+                 for t in ('dependiente', 'independiente')]
+        motor = self.motor
+        verificar = motor.verificar
+        def lector(proyecto, afirmaciones):
+            paso, = afirmaciones
+            if paso['tarea_id'] == 'dependiente':
+                return [{**paso, 'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
+                         'motivo': 'requisitos_pendientes',
+                         'requisitos_faltantes': [{'tarea_id': 'previa', 'estado': 'pendiente'}]}]
+            resultado = verificar(proyecto, afirmaciones)
+            resultado[0]['tareas_previas'] = []
+            return resultado
+        motor.verificar = lector
+        motor.crear('uno', 'Ruta', 'continuo', pasos)
+        motor.recuperar()
+        espera = motor.obtener('uno')
+        cambio = motor.control('uno', 'pasar_a_supervisado', espera['revision'])
+        motor.verificar = verificar
+        pausa = motor.control('uno', 'aprobar', cambio['revision'])
+        self.assertEqual(pausa['estado'], 'espera_decision')
+        self.assertEqual([p['tarea_id'] for p in pausa['pendientes']], ['independiente'])
+        self.assertEqual(self.llamadas.count(('Ruta', 'independiente')), 1)
+        motor.recuperar()
+        self.assertEqual(motor.obtener('uno'), pausa)
+        final = motor.control('uno', 'aprobar', pausa['revision'])
+        self.assertEqual(final['estado'], 'finalizada')
+        self.assertEqual(self.llamadas.count(('Ruta', 'independiente')), 2)
+        self.assertEqual([e['evento'] for e in final['historial']][-1], 'anticipacion_revalidada')
+        self.assertEqual(final['evidencias'][-1]['veredicto'], 'verificada')
+        self.assertEqual(final['pendientes_revalidacion'], [])
+
+    def test_recuperar_aisla_anticipacion_guardada_ilegible(self):
+        motor = self.motor
+        for eid in ('danada', 'sana'):
+            motor.crear(eid, eid, 'continuo', self.alcance)
+        with sqlite3.connect(self.db) as db:
+            # JSON parseable, pero no representa una evidencia de paso.
+            db.execute("INSERT INTO historial_ejecucion(ejecucion,revision,evento,detalle) "
+                       "VALUES ('danada',1,'verificado_durante_espera','[]')")
+            db.execute("UPDATE ejecuciones_proyecto SET revision=1 WHERE id='danada'")
+        motor.recuperar()
+        self.assertFalse(any(p == 'danada' for p, _ in self.llamadas))
+        self.assertEqual(motor.obtener('sana')['estado'], 'finalizada')
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT estado,siguiente,revision FROM ejecuciones_proyecto "
+                                        "WHERE id='danada'").fetchone(), ('activa', 0, 1))
+
     def test_supervision_pausa_y_cancelacion_persisten(self):
         m = self.motor
         r = m.crear('dos', 'Ruta', 'supervisado', self.alcance)
