@@ -35,9 +35,11 @@ class MontajeVideoTest(unittest.TestCase):
                 orden, duraciones, _, _, fundido = plan_montaje(texto, infos)
                 return orden, duraciones, 320, 180, fundido
 
+            etapas = []
             with patch("montaje_video.plan_montaje", side_effect=plan_reducido):
                 montar_videos(original, clips, "Plantilla Eventos, 8 segundos horizontal, música sin subtítulos",
-                              destino_final=salida)
+                              destino_final=salida, informar=etapas.append)
+            self.assertEqual(etapas, ["inspeccionando_clips", "renderizando", "finalizando_audio"])
             cuadros = ejecutar(["-v", "error", "-i", str(salida), "-an", "-vf",
                                 "scale=64:36", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], salida=True)
             cuadros = np.frombuffer(cuadros, dtype=np.uint8).reshape(-1, 36, 64, 3)

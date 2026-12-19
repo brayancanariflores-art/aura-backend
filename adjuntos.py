@@ -10,12 +10,12 @@ from functools import partial
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response
+from fastapi.responses import Response, JSONResponse
 from PIL import Image, ImageFilter, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from uuid import UUID
-from ediciones_chat import ejecutar_edicion, cancelar
+from ediciones_chat import ejecutar_edicion, cancelar, estado_edicion
 from imagenes_ia import pedir_imagen, tamano_ultra
 from reels_chat import conectar_reels
 from formato_chat import lienzo_pedido
@@ -483,6 +483,10 @@ def conectar_adjuntos(app, autorizar, cliente, modelo):
     @app.post("/chat/edicion/cancelar", dependencies=[Depends(autorizar)])
     def detener(peticion: ControlEdicion):
         return cancelar(peticion.id)
+
+    @app.post("/chat/edicion/estado", dependencies=[Depends(autorizar)])
+    def progreso(peticion: ControlEdicion):
+        return JSONResponse(estado_edicion(peticion.id), headers={"Cache-Control": "private, no-store"})
 
     @app.post("/chat/montaje", dependencies=[Depends(autorizar)])
     async def montaje(request: Request):
