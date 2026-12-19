@@ -68,7 +68,7 @@ class LogicaChat(unittest.TestCase):
         self.assertEqual(configuracion["opciones"]["tools"], [HERRAMIENTA_LOGICA])
         self.assertEqual(configuracion["opciones"]["tool_choice"]["function"]["name"], "resolver_logica")
         main = [n for n in tree.body if getattr(n, "name", "") in {
-            "generar_flujo_chat", "mensaje_de_chat_completo", "RespuestaModeloIncompleta"}]
+            "generar_flujo_chat", "mensaje_de_chat_completo", "RespuestaModeloIncompleta", "recuperar_modelo_incompleto"}]
         pregunta = "Resuelve la lógica proposicional. La puerta está abierta."
         args = self.argumentos([("La puerta está abierta", "P")])
         llamada = NS(function=NS(name="resolver_logica", arguments=args))
@@ -85,7 +85,7 @@ class LogicaChat(unittest.TestCase):
         env = dict(logica_local=True, pregunta=pregunta, resolver_logica=resolver_logica,
                    guardar_en_historial=lambda *a: historial.append(a),
                    guardar_memorias_automaticas=Mock(), registrar_latencia_chat=Mock(),
-                   monotonic=lambda: 0, json=json, web_search=web,
+                   monotonic=lambda: 0, json=json, web_search=web, SimpleNamespace=NS,
                    ai_client=NS(chat=NS(completions=NS(create=create, stream=Mock(return_value=flujo)))))
         exec(compile(ast.Module(body=[cierre, *main], type_ignores=[]), "<chat>", "exec"), env)
         r = env["finalizar_turno"](mensaje)
@@ -117,6 +117,23 @@ class LogicaChat(unittest.TestCase):
         self.assertEqual(env["finalizar_turno"](mensaje)["verificacion_logica"]["estado"], "sin_verificar")
         web.assert_not_called()
         create.assert_not_called()
+        llamada.function.name = "resolver_logica"
+        incompleto = NS(choices=[NS(finish_reason="length", message=mensaje)])
+        flujo.get_final_completion.return_value = incompleto
+        create.side_effect = None
+        create.return_value = completado
+        opciones = {"tools": [HERRAMIENTA_LOGICA], "messages": []}
+        eventos = list(env["generar_flujo_chat"](opciones, env["finalizar_turno"], pregunta, retener_borrador=True))
+        self.assertIn("compatibles", "".join(eventos))
+        self.assertNotIn("BORRADOR", "".join(eventos))
+        create.assert_called_once()
+        self.assertEqual(opciones["messages"], [])
+        create.reset_mock()
+        create.return_value = incompleto
+        eventos = list(env["generar_flujo_chat"](opciones, env["finalizar_turno"], pregunta, retener_borrador=True))
+        self.assertIn("sin_verificar", "".join(eventos))
+        self.assertNotIn('"error"', "".join(eventos))
+        create.assert_called_once()
         self.assertTrue(pide_logica_proposicional(pregunta))
         self.assertFalse(pide_logica_proposicional("Busca en internet una tabla de verdad"))
         self.assertFalse(pide_logica_proposicional("¿Qué es la lógica proposicional?"))
@@ -135,3 +152,4 @@ class LogicaChat(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

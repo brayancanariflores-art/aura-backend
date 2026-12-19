@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import asyncio
 from contextvars import ContextVar
 from time import monotonic
+from types import SimpleNamespace
 from urllib.parse import urlparse
 import hmac
 from difflib import SequenceMatcher
@@ -4071,6 +4072,21 @@ def mensaje_de_chat_completo(completion, *, permite_herramientas=False):
     raise RespuestaModeloIncompleta("El modelo no completó la respuesta.")
 
 
+def recuperar_modelo_incompleto(opciones):
+    """Un reintento no progresivo, solo cuando no se ha publicado el borrador."""
+    reintento = dict(opciones)
+    reintento["messages"] = list(opciones.get("messages", [])) + [{
+        "role": "system", "content": "La respuesta anterior no terminó. Emite únicamente la llamada "
+        "a la herramienta solicitada, con argumentos completos y sin texto adicional."
+    }]
+    try:
+        return mensaje_de_chat_completo(ai_client.chat.completions.create(**reintento),
+                                        permite_herramientas=True)
+    except RespuestaModeloIncompleta:
+        # El finalizador de lógica produce un diagnóstico explícito sin inventar resultados.
+        return SimpleNamespace(tool_calls=None, content=None)
+
+
 def registrar_latencia_chat(etapa, inicio):
     # Sólo tiempos; nunca texto, historial, credenciales ni recuerdos.
     logger.info("latencia_chat etapa=%s ms=%.1f", etapa, (monotonic() - inicio) * 1000)
@@ -4083,16 +4099,21 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta, *, retener_borrador=
     try:
         inicio_modelo = monotonic()
         primer_delta = True
-        with ai_client.chat.completions.stream(**opciones) as flujo:
-            for evento in flujo:
-                if evento.type == "content.delta" and evento.delta:
-                    if primer_delta:
-                        registrar_latencia_chat("primer_delta", inicio_modelo)
-                        primer_delta = False
-                    if not retener_borrador:
-                        yield linea({"delta": evento.delta})
-            mensaje = mensaje_de_chat_completo(
-                flujo.get_final_completion(), permite_herramientas=bool(opciones.get("tools")))
+        try:
+            with ai_client.chat.completions.stream(**opciones) as flujo:
+                for evento in flujo:
+                    if evento.type == "content.delta" and evento.delta:
+                        if primer_delta:
+                            registrar_latencia_chat("primer_delta", inicio_modelo)
+                            primer_delta = False
+                        if not retener_borrador:
+                            yield linea({"delta": evento.delta})
+                mensaje = mensaje_de_chat_completo(
+                    flujo.get_final_completion(), permite_herramientas=bool(opciones.get("tools")))
+        except RespuestaModeloIncompleta:
+            if not retener_borrador:
+                raise
+            mensaje = recuperar_modelo_incompleto(opciones)
         registrar_latencia_chat("modelo_stream", inicio_modelo)
         inicio_finalizar = monotonic()
         resultado = finalizar_turno(mensaje)
@@ -4714,7 +4735,13 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         response = ai_client.chat.completions.create(**opciones)
         registrar_latencia_chat("modelo", inicio_modelo)
         inicio_finalizar = monotonic()
-        resultado = finalizar_turno(mensaje_de_chat_completo(response, permite_herramientas=bool(opciones.get("tools"))))
+        try:
+            mensaje = mensaje_de_chat_completo(response, permite_herramientas=bool(opciones.get("tools")))
+        except RespuestaModeloIncompleta:
+            if not logica_local:
+                raise
+            mensaje = recuperar_modelo_incompleto(opciones)
+        resultado = finalizar_turno(mensaje)
         registrar_latencia_chat("finalizar", inicio_finalizar)
         inicio_memoria = monotonic()
         guardar_memorias_automaticas(pregunta)
@@ -6008,3 +6035,4 @@ estudio_redes = conectar_estudio(app, DATA_DIR, autorizar, memoria_editorial, ai
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
     uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)
+
