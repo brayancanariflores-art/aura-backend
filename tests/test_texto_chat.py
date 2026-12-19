@@ -1,6 +1,7 @@
 import unittest
+from types import SimpleNamespace
 from fuentes_chat import pedido_fuentes
-from texto_chat import responder_conteo_texto, restriccion_creativa, requiere_busqueda_directa, ejercicio_textual
+from texto_chat import responder_conteo_texto, restriccion_creativa, requiere_busqueda_directa, ejercicio_textual, generar_texto_verificado
 
 class TextoChat(unittest.TestCase):
     def test_invertir_literal_con_acentos(self):
@@ -50,6 +51,54 @@ class TextoChat(unittest.TestCase):
         creativo = "Dame un cuento que empiece con «dame las fuentes sobre la historia»"
         self.assertTrue(ejercicio_textual(creativo))
         self.assertFalse(requiere_busqueda_directa(creativo))
+
+    def test_restricciones_compuestas_y_revision(self):
+        regla = restriccion_creativa(
+            "Redacta una frase de seis palabras, que la cuarta palabra sea café y sin repetir ninguna palabra")
+        self.assertFalse(regla.conflicto())
+        self.assertTrue(regla.errores("Hoy compro un té para Ana"))
+        self.assertTrue(regla.errores("Hoy compro hoy café para Ana"))
+        intentos = []
+        respuestas = iter(["Hoy compro hoy té para Ana", "Hoy compro un café para Ana"])
+        def generar(anterior, errores):
+            intentos.append((anterior, errores))
+            return SimpleNamespace(content=next(respuestas))
+        candidato, errores = generar_texto_verificado(regla, generar)
+        self.assertEqual(candidato.content, "Hoy compro un café para Ana")
+        self.assertFalse(errores)
+        self.assertEqual(len(intentos), 2)
+        self.assertEqual(len(intentos[1][1]), 2)
+        self.assertEqual(len(intentos[0][1]), 0)
+        intentos.clear()
+        def invalido(anterior, errores):
+            intentos.append(errores)
+            return SimpleNamespace(content="Nunca")
+        self.assertIsNone(generar_texto_verificado(regla, invalido)[0])
+        self.assertEqual(len(intentos), 3)
+
+    def test_limites_y_conflicto(self):
+        regla = restriccion_creativa("Escribe una frase de menos de cinco palabras")
+        self.assertFalse(regla.errores("Un cielo azul"))
+        self.assertTrue(regla.errores("Hoy luce un cielo azul"))
+        regla = restriccion_creativa("Escribe un texto de entre tres y cinco palabras")
+        self.assertFalse(regla.errores("Un cielo azul"))
+        self.assertTrue(regla.errores("Cielo azul"))
+        for consulta in (
+            "Escribe una frase con dos palabras y que la cuarta palabra sea café",
+            "Escribe una frase de seis palabras y que la cuarta palabra sea café sin la letra a",
+            "Escribe una frase de 6 palabras de 5 palabras",
+            "Escribe un texto de 1000 palabras",
+        ):
+            r = restriccion_creativa(consulta)
+            self.assertTrue(r.conflicto(), consulta)
+            self.assertIsNone(generar_texto_verificado(r, lambda *_: self.fail("llamada innecesaria"))[0])
+
+    def test_inversion_explicita_y_duracion(self):
+        self.assertEqual(responder_conteo_texto('Invierte la frase «café  del sur» palabra por palabra'), 'sur  del café')
+        self.assertEqual(responder_conteo_texto('Invierte la frase "café del sur" carácter por carácter'), 'rus led éfac')
+        self.assertIsNone(responder_conteo_texto('Invierte la frase "café del sur" palabra por palabra y tradúcela'))
+        self.assertFalse(requiere_busqueda_directa("Dime el tiempo que tarda una pelota en caer"))
+        self.assertTrue(requiere_busqueda_directa("Dime el tiempo de hoy en Newark"))
 
     def test_web(self):
         for q in ['Dame las noticias de hoy', 'Busca en internet la última versión', 'Clima de hoy en Newark']:
