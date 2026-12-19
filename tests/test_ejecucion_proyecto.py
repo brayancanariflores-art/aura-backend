@@ -42,6 +42,33 @@ class EjecucionProyecto(unittest.TestCase):
         with self.assertRaises(HTTPException):
             m.crear('uno', 'Otro', 'continuo', self.alcance)
 
+    def test_recuperacion_continua_tras_contencion_de_escritura(self):
+        motor = self.motor
+        for eid in ('primero', 'segundo'):
+            motor.crear(eid, eid, 'continuo', self.alcance)
+        motor.crear('tercero', 'tercero', 'supervisado', self.alcance)
+        with sqlite3.connect(self.db) as escritor:
+            escritor.execute('BEGIN IMMEDIATE')
+            motor.conectar = lambda: sqlite3.connect(self.db, timeout=0)
+            paso = motor.paso
+            def paso_con_bloqueo(eid):
+                try:
+                    return paso(eid)
+                finally:
+                    escritor.rollback()
+
+            motor.paso = paso_con_bloqueo
+            motor.recuperar()
+            motor.paso = paso
+        pendientes = [eid for eid in ('primero', 'segundo') if motor.obtener(eid)['estado'] == 'activa']
+        self.assertEqual(len(pendientes), 1)
+        self.assertEqual(motor.obtener(pendientes[0])['revision'], 0)
+        self.assertEqual(len(self.llamadas), 2)
+        motor.recuperar()
+        self.assertEqual(len(set(self.llamadas)), 4)
+        self.assertEqual(len(self.llamadas), 4)
+        self.assertEqual(motor.obtener('tercero')['estado'], 'espera_decision')
+
     def test_reinicio_aisla_un_alcance_ilegible_en_activa_o_espera(self):
         casos = [('[', 0), ('[]', 0), ('{}', 0),
                  (json.dumps([self.alcance[0], {}]), 0),
