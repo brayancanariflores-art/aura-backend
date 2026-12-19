@@ -87,7 +87,7 @@ def plan_montaje(texto, infos):
     return orden, duraciones, ancho, alto, duracion_fundido(texto, estilo)
 
 
-def montar_videos(datos, clips, texto, cliente=None, destino_final=None):
+def montar_videos(datos, clips, texto, cliente=None, destino_final=None, informar=None):
     es_archivo = isinstance(datos, Path)
     if (datos.stat().st_size if es_archivo else len(datos)) != validar_clips(clips):
         raise HTTPException(422, "La carga de los videos quedó incompleta.")
@@ -95,6 +95,8 @@ def montar_videos(datos, clips, texto, cliente=None, destino_final=None):
     if re.search(r"\b(?:narraci[oó]n nueva|selecciona las mejores escenas|m[uú]sica comercial|canci[oó]n de)\b", texto, re.I):
         raise HTTPException(422, "Se admite música instrumental original y subtítulos de voz; selección semántica de escenas o pistas comerciales no están disponibles.")
     _, con_musica, con_subtitulos = opciones_reel(texto)
+    if informar:
+        informar("inspeccionando_clips")
     with TemporaryDirectory(prefix="aura-montaje-") as carpeta:
         raiz = Path(carpeta)
         fuentes, infos = [], []
@@ -173,6 +175,8 @@ def montar_videos(datos, clips, texto, cliente=None, destino_final=None):
         else:
             filtros.append("".join(salidas)+f"concat=n={len(orden)}:v=1:a=1[outv][outa]")
         destino = raiz / "montaje.mp4"
+        if informar:
+            informar("renderizando")
         try:
             ejecutar(["-v", "error", "-y", *argumentos, "-filter_complex", ";".join(filtros),
                       "-map", "[outv]", "-map", "[outa]", "-c:v", "libx264", "-threads", "2",
@@ -184,6 +188,8 @@ def montar_videos(datos, clips, texto, cliente=None, destino_final=None):
         if not destino.is_file() or destino.stat().st_size < 1024:
             raise HTTPException(422, "El montaje no produjo un video válido.")
         if con_musica or con_subtitulos:
+            if informar:
+                informar("finalizando_audio")
             destino = finalizar_audio(destino, raiz, cliente, texto, sum(duraciones), con_musica, con_subtitulos)
         if destino_final is not None:
             shutil.move(str(destino), str(destino_final))

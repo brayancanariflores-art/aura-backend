@@ -23,8 +23,51 @@ def identificador(valor):
         raise HTTPException(422, "Identificador de edición inválido.") from None
 
 
+ETAPAS = frozenset({
+    "preparando", "procesando", "inspeccionando_clips", "renderizando",
+    "finalizando_audio", "preparando_resultado", "resultado_preparado",
+    "fallido", "cancelada",
+})
+
+
+def raiz_control():
+    return Path(tempfile.gettempdir()) / "aura-control-ediciones"
+
+
+def informar_etapa(ruta, etapa):
+    # Solo se conserva un estado fijo por UUID, sin textos, rutas ni archivos de usuario.
+    if etapa not in ETAPAS:
+        return
+    temporal = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=ruta.parent, prefix=".etapa-", delete=False) as archivo:
+            temporal = Path(archivo.name)
+            archivo.write(etapa)
+        temporal.replace(ruta.with_suffix(".etapa"))
+    except OSError:
+        # La telemetría es auxiliar: no interrumpir una edición válida por no poder escribirla.
+        pass
+    finally:
+        if temporal is not None:
+            try:
+                temporal.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def estado_edicion(valor):
+    ruta = (raiz_control() / identificador(valor)).with_suffix(".etapa")
+    try:
+        if ruta.stat().st_mtime < time.time() - 3600:
+            return {"estado": "sin_registro"}
+        etapa = ruta.read_text()
+    except OSError:
+        etapa = None
+    return {"estado": etapa if etapa in ETAPAS else "sin_registro"}
+
+
 def control(valor):
-    raiz = Path(tempfile.gettempdir()) / "aura-control-ediciones"
+    raiz = raiz_control()
     raiz.mkdir(mode=0o700, exist_ok=True)
     # Los marcadores también cubren una cancelación que llega antes del archivo.
     ahora = time.time()
@@ -54,16 +97,20 @@ def ejecutar_edicion(valor, accion, datos=b"", **parametros):
         fcntl.flock(bloqueo, fcntl.LOCK_EX)
         detener = ruta.with_suffix(".parar")
         if detener.exists():
+            informar_etapa(ruta, "cancelada")
             raise HTTPException(409, "Edición cancelada.")
-        carpeta = Path(temporal)
-        (carpeta / "pedido").write_text(json.dumps(parametros))
-        if isinstance(datos, Path):
-            shutil.move(str(datos), str(carpeta / "entrada"))
-        else:
-            (carpeta / "entrada").write_bytes(datos)
-        proceso = subprocess.Popen([sys.executable, __file__, accion, temporal], start_new_session=True,
-                                   env={**os.environ, "TMPDIR": temporal})
+        informar_etapa(ruta, "preparando")
+        proceso = None
+        etapa_final = "fallido"
         try:
+            carpeta = Path(temporal)
+            (carpeta / "pedido").write_text(json.dumps(parametros))
+            if isinstance(datos, Path):
+                shutil.move(str(datos), str(carpeta / "entrada"))
+            else:
+                (carpeta / "entrada").write_bytes(datos)
+            proceso = subprocess.Popen([sys.executable, __file__, accion, temporal, str(ruta)],
+                                       start_new_session=True, env={**os.environ, "TMPDIR": temporal})
             limite = time.monotonic() + (600 if accion in {"reel", "montaje"} else 160)
             while proceso.poll() is None:
                 if detener.exists():
@@ -86,21 +133,33 @@ def ejecutar_edicion(valor, accion, datos=b"", **parametros):
                 except Exception:
                     Path(resultado).unlink(missing_ok=True)
                     raise
-                return FileResponse(resultado, media_type=estado["tipo"],
-                                    headers={"Cache-Control": "private, no-store"},
-                                    background=BackgroundTask(Path(resultado).unlink, missing_ok=True))
-            return Response((carpeta / "salida").read_bytes(), media_type=estado["tipo"],
-                            headers={"Cache-Control": "private, no-store"})
+                respuesta = FileResponse(resultado, media_type=estado["tipo"],
+                                         headers={"Cache-Control": "private, no-store"},
+                                         background=BackgroundTask(Path(resultado).unlink, missing_ok=True))
+            else:
+                respuesta = Response((carpeta / "salida").read_bytes(), media_type=estado["tipo"],
+                                     headers={"Cache-Control": "private, no-store"})
+            etapa_final = "resultado_preparado"
+            return respuesta
+        except HTTPException as error:
+            if error.status_code == 409 and detener.exists():
+                etapa_final = "cancelada"
+            raise
         finally:
-            if proceso.poll() is None:
+            if proceso is not None and proceso.poll() is None:
                 try:
                     os.killpg(proceso.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
                 proceso.wait()
+            informar_etapa(ruta, etapa_final)
 
 
-def trabajador(accion, carpeta):
+def trabajador(accion, carpeta, ruta=None):
+    def etapa(valor):
+        if ruta is not None:
+            informar_etapa(ruta, valor)
+
     parametros = json.loads((carpeta / "pedido").read_text())
     clave = os.getenv("OPENAI_API_KEY", "").strip()
     cliente = None
@@ -108,13 +167,15 @@ def trabajador(accion, carpeta):
         from openai import OpenAI
         cliente = OpenAI(api_key=clave, timeout=30.0, max_retries=1)
     try:
+        etapa("procesando")
         if accion == "reel":
             from reels_chat import renderizar_reel
             renderizar_reel(Path(parametros["destino"]), parametros["texto"], cliente, parametros["modelo"])
             salida = Response(b"")
         elif accion == "montaje":
             from montaje_video import montar_videos
-            montar_videos(carpeta / "entrada", cliente=cliente, destino_final=carpeta / "salida", **parametros)
+            montar_videos(carpeta / "entrada", cliente=cliente, destino_final=carpeta / "salida",
+                          informar=etapa, **parametros)
             salida = None
         else:
             from adjuntos import generar_diseno, procesar
@@ -122,6 +183,7 @@ def trabajador(accion, carpeta):
                 salida = generar_diseno(parametros["texto"], cliente)
             else:
                 salida = procesar(datos=(carpeta / "entrada").read_bytes(), cliente=cliente, **parametros)
+        etapa("preparando_resultado")
         if accion == "montaje":
             estado = {"tipo": "video/mp4"}
         else:
@@ -136,4 +198,4 @@ def trabajador(accion, carpeta):
 
 
 if __name__ == "__main__":
-    trabajador(sys.argv[1], Path(sys.argv[2]))
+    trabajador(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]) if len(sys.argv) > 3 else None)

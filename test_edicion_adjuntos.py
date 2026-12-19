@@ -5,10 +5,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from fastapi import HTTPException
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.testclient import TestClient
+from tempfile import TemporaryDirectory
+from pathlib import Path
 from PIL import Image, ImageDraw
 
-from adjuntos import Solucion, Soluciones, generar_diseno, procesar
+from adjuntos import conectar_adjuntos, Solucion, Soluciones, generar_diseno, procesar
 from soluciones import Desarrollo, Paso
 from ediciones_chat import cancelar, ejecutar_edicion
 
@@ -187,6 +190,44 @@ class EdicionAdjuntos(unittest.TestCase):
         with self.assertRaises(HTTPException) as fallo:
             procesar("image/jpeg", self.datos, "Resuelve los ejercicios", cliente, "test", "consultar")
         self.assertEqual(fallo.exception.status_code, 502)
+
+    def test_estado_de_edicion_sin_crear_trabajos_y_con_autenticacion(self):
+        # Entorno temporal, proveedor explícitamente deshabilitado y foto sintética.
+        with TemporaryDirectory() as tmp, patch("ediciones_chat.tempfile.gettempdir", return_value=tmp), patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
+            app = FastAPI()
+            def autorizar(authorization: str = Header(default="")):
+                if authorization != "Bearer prueba":
+                    raise HTTPException(401)
+            conectar_adjuntos(app, autorizar, None, "test")
+            cliente = TestClient(app)
+            orden = uuid4()
+            cabecera = {"Authorization": "Bearer prueba"}
+            ruta = "/chat/edicion/estado"
+            self.assertEqual(cliente.post(ruta, json={"id": str(orden)}).status_code, 401)
+            self.assertEqual(cliente.post(ruta, json={"id": "../fuera"}, headers=cabecera).status_code, 422)
+            self.assertEqual(cliente.post(ruta, json={"id": str(orden)}, headers=cabecera).json(),
+                             {"estado": "sin_registro"})
+            self.assertFalse((Path(tmp) / "aura-control-ediciones").exists())
+            resultado = ejecutar_edicion(orden, "foto", self.datos, tipo="image/jpeg",
+                                         texto="Ponla en blanco y negro", modelo="test", modo="editar")
+            self.assertIn(resultado.media_type, {"image/jpeg", "image/png"})
+            with Image.open(io.BytesIO(resultado.body)) as imagen:
+                self.assertEqual(imagen.size, (130, 120))
+            estado = cliente.post(ruta, json={"id": str(orden)}, headers=cabecera)
+            self.assertEqual(estado.json(), {"estado": "resultado_preparado"})
+            self.assertIn("no-store", estado.headers["cache-control"])
+            otro = uuid4()
+            with self.assertRaises(HTTPException):
+                ejecutar_edicion(otro, "foto", b"corrupto", tipo="image/jpeg",
+                                 texto="Ponla en blanco y negro", modelo="test", modo="editar")
+            self.assertEqual(cliente.post(ruta, json={"id": str(otro)}, headers=cabecera).json(),
+                             {"estado": "fallido"})
+            cancelado = uuid4()
+            cancelar(cancelado)
+            with self.assertRaises(HTTPException):
+                ejecutar_edicion(cancelado, "foto", self.datos)
+            self.assertEqual(cliente.post(ruta, json={"id": str(cancelado)}, headers=cabecera).json(),
+                             {"estado": "cancelada"})
 
     def test_cancelacion_incluso_si_llega_antes_del_trabajo(self):
         orden = uuid4()
