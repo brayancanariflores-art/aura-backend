@@ -352,9 +352,27 @@ class Ejecuciones:
         self._registrar(db, fila, 'finalizada' if siguiente == len(alcance) else estado,
                         siguiente, 'estado_comprobado', evidencia)
 
+    @staticmethod
+    def _comenzar_escritura(db):
+        # Reintentar solo la adquisición de la transacción, antes del lector.
+        # El primer BEGIN consume el timeout habitual. El segundo no añade
+        # otro periodo de espera ni altera el timeout de la comprobación.
+        try:
+            db.execute('BEGIN IMMEDIATE')
+        except sqlite3.OperationalError as error:
+            codigo = getattr(error, 'sqlite_errorcode', 0) or 0
+            if (codigo & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            timeout, = db.execute('PRAGMA busy_timeout').fetchone()
+            db.execute('PRAGMA busy_timeout=0')
+            try:
+                db.execute('BEGIN IMMEDIATE')
+            finally:
+                db.execute(f'PRAGMA busy_timeout={int(timeout)}')
+
     def paso(self, eid):
         with self.conectar() as db:
-            db.execute('BEGIN IMMEDIATE')
+            self._comenzar_escritura(db)
             fila = self._fila(db, eid)
             if fila['estado'] != 'activa':
                 return False
@@ -368,7 +386,7 @@ class Ejecuciones:
     def _comprobar_espera(self, proyecto):
         with self.conectar() as db:
             db.row_factory = sqlite3.Row
-            db.execute('BEGIN IMMEDIATE')
+            self._comenzar_escritura(db)
             fila = db.execute("""SELECT * FROM ejecuciones_proyecto WHERE proyecto=? COLLATE NOCASE
                                  AND modo='continuo' AND estado='espera_requisitos'""", (proyecto,)).fetchone()
             if fila is None:

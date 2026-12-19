@@ -69,6 +69,59 @@ class EjecucionProyecto(unittest.TestCase):
         self.assertEqual(len(self.llamadas), 4)
         self.assertEqual(motor.obtener('tercero')['estado'], 'espera_decision')
 
+    def test_adquisicion_transitoria_reintenta_sin_duplicar_evidencia(self):
+        motor = self.motor
+        motor.crear('uno', 'Ruta', 'continuo', self.alcance[:1])
+        motor.crear('dos', 'Bodega', 'continuo', self.alcance[:1])
+        motor.crear('tres', 'Supervisado', 'supervisado', self.alcance[:1])
+        # La segunda ejecución ya espera un requisito, no una nueva autorización.
+        verificar = motor.verificar
+        motor.verificar = lambda p, a: [{**a[0], 'veredicto': 'registro_no_disponible',
+            'evidencia_sqlite': None, 'motivo': 'requisitos_pendientes',
+            'requisitos_faltantes': [{'tarea_id': 'previa', 'estado': 'pendiente'}]}]
+        motor.paso('dos')
+        motor.verificar = verificar
+        self.assertEqual(motor.obtener('dos')['estado'], 'espera_requisitos')
+
+        with sqlite3.connect(self.db) as escritor:
+            intentos = []
+            liberar = True
+            class Conexion(sqlite3.Connection):
+                def execute(self, sql, *args):
+                    if sql == 'BEGIN IMMEDIATE':
+                        intentos.append(super().execute('PRAGMA busy_timeout').fetchone()[0])
+                    try:
+                        return super().execute(sql, *args)
+                    except sqlite3.OperationalError:
+                        if sql == 'BEGIN IMMEDIATE' and liberar:
+                            escritor.rollback()
+                        raise
+            motor.conectar = lambda: sqlite3.connect(self.db, timeout=0.001, factory=Conexion)
+            for eid, proyecto, operar in (
+                ('uno', 'Ruta', lambda: motor.paso('uno')),
+                ('dos', 'Bodega', lambda: motor.revisar_espera('Bodega')),
+            ):
+                with self.subTest(ejecucion=eid):
+                    escritor.execute('BEGIN IMMEDIATE')
+                    liberar = False
+                    previos = len(intentos)
+                    with self.assertRaises(sqlite3.OperationalError):
+                        operar()
+                    self.assertEqual(intentos[previos:], [1, 0])
+                    self.assertEqual(motor.obtener(eid)['siguiente'], 0)
+                    self.assertNotIn((proyecto, 'ejemplo-a'), self.llamadas)
+                    # El primer BEGIN falla contra un escritor real, que se libera.
+                    liberar = True
+                    previos = len(intentos)
+                    operar()
+                    self.assertEqual(intentos[previos:previos + 2], [1, 0])
+                    self.assertEqual(len(intentos) - previos, 2 if eid == 'uno' else 3)
+                    self.assertEqual(motor.obtener(eid)['estado'], 'finalizada')
+                    self.assertEqual(self.llamadas.count((proyecto, 'ejemplo-a')), 1)
+        motor.recuperar()
+        self.assertEqual(motor.obtener('tres')['estado'], 'espera_decision')
+        self.assertEqual(len(self.llamadas), 2)
+
     def test_reinicio_aisla_un_alcance_ilegible_en_activa_o_espera(self):
         casos = [('[', 0), ('[]', 0), ('{}', 0),
                  (json.dumps([self.alcance[0], {}]), 0),
