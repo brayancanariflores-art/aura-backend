@@ -2,6 +2,7 @@
 import re
 import unicodedata
 from dataclasses import dataclass
+from fuentes_chat import pedido_fuentes
 
 def normal(text):
     return unicodedata.normalize("NFC", text)
@@ -68,8 +69,18 @@ def responder_conteo_texto(texto):
     items = palabras(dato) if tipo == "palabras" else letras(dato)
     return f"Total: {len(items)} {tipo}."
 
-# Limit generation validation to explicit creative writing requests.
+# Limit generation validation to explicit prose requests.
 _CREAR = re.compile(r"^(?:aura[,: ]+|por favor[,: ]+|puedes\s+|quiero que\s+)*(?:escribe|escribir|redacta|redactar|crea|crear|genera|generar|comp[oó]n|compone|haz|hacer|inventa|dame)\b", re.I)
+# Una explicación puede tener restricciones formales sin nombrar un género.
+_EXPLICAR = re.compile(
+    r"^(?:(?:aura|por favor)[,: ]+|puedes\s+|quiero que\s+)*"
+    r"(?:describe|describir|explica|explicar|define|definir|resume|resumir|"
+    r"contesta|responde)\b", re.I)
+# No interceptar solicitudes descriptivas que requieren información externa.
+_TEMA_EXTERNO = re.compile(
+    r"\b(?:noticias (?:de hoy|recientes|actuales)|(?:clima|tiempo|tr[aá]fico|"
+    r"precio|cotizaci[oó]n)(?: (?:actual|(?:de )?hoy|ahora))|en internet|en la web|"
+    r"fuentes (?:externas|actuales|verificables)|cita (?:las |tus )?fuentes)\b", re.I)
 # La petición puede mencionar un género dentro del tema de las fuentes solicitadas.
 _FUENTES_SOBRE = re.compile(
     r"^(?:(?:aura|por favor)[,: ]+)*(?:dame|mu[eé]strame|comparte)"
@@ -89,7 +100,7 @@ def _numero(valor):
 def _ordinal(valor):
     return int(valor.rstrip("ºª")) if valor.rstrip("ºª").isdigit() else _ORDINALES[valor.casefold()]
 
-_EXACTAS = re.compile(rf"\b(?:exactamente\s+({_NUM})\s+palabras|(?:de|con)\s+({_NUM})\s+palabras(?:\s+exactas)?(?!\s+(?:o|como|aproximadamente)))\b", re.I)
+_EXACTAS = re.compile(rf"\b(?:exactamente\s+({_NUM})\s+palabras|(?:de|con|en)\s+({_NUM})\s+palabras(?:\s+exactas)?(?!\s+(?:o|como|aproximadamente)))\b", re.I)
 _LIMITES = re.compile(rf"\b(menos de|como máximo|máximo(?: de)?|hasta|no más de|al menos)\s+({_NUM})\s+palabras\b", re.I)
 _RANGO = re.compile(rf"\bentre\s+({_NUM})\s+y\s+({_NUM})\s+palabras\b", re.I)
 _POSICIONES = re.compile(
@@ -113,8 +124,15 @@ def _errores_lipograma(texto, prohibidas):
                if letra_base(c) in presentes]
     if not presentes:
         errores.append("el lipograma debe contener palabras")
-    if re.search(r"(?<=[^\W\d_])[\d_|¦]+(?=[^\W\d_])", caracteres):
+    if (re.search(r"[_|¦]", caracteres)
+            or re.search(r"(?<=[^\W\d_])\d|\d(?=[^\W\d_])", caracteres)):
         errores.append("usa palabras completas sin sustituir letras por cifras o barras")
+    for token in palabras(caracteres):
+        alfabetos = {"latino" if "LATIN" in unicodedata.name(c, "") else "otro"
+                     for c in token if c.isalpha()}
+        if len(alfabetos) > 1:
+            errores.append("no sustituyas letras por caracteres similares de otro alfabeto")
+            break
     return errores
 
 
@@ -168,7 +186,10 @@ class Restriccion:
 
 def restriccion_creativa(texto):
     texto = normal(texto.strip().lstrip("¿"))
-    if not (_CREAR.match(texto) and _CLASE.search(texto)) or _FUENTES_SOBRE.match(texto):
+    creativo = _CREAR.match(texto) and _CLASE.search(texto)
+    explicativo = (_EXPLICAR.match(texto) and not _TEMA_EXTERNO.search(texto)
+                   and not pedido_fuentes(texto)[0])
+    if not (creativo or explicativo) or _FUENTES_SOBRE.match(texto):
         return None
     prohibidas = tuple(dict.fromkeys(m[1].casefold() for m in _PROHIBIDA.finditer(texto)))
     minimos, maximos = [], []

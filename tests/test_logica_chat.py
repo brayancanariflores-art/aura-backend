@@ -1,0 +1,120 @@
+"""Cálculo proposicional y cableado real del chat, sin proveedor ni datos reales."""
+import ast
+import json
+from pathlib import Path
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock
+
+from logica_chat import pide_logica_proposicional, resolver_logica, HERRAMIENTA_LOGICA
+from texto_chat import restriccion_creativa, ejercicio_textual
+
+
+class LogicaChat(unittest.TestCase):
+    def argumentos(self, premisas, objetivo=None):
+        a = {
+            "variables": [{"id": "P", "significado": "La puerta está abierta"},
+                          {"id": "Q", "significado": "La luz está encendida"}],
+            "premisas": [{"cita": cita, "formula": formula} for cita, formula in premisas],
+        }
+        if objetivo:
+            a["objetivo"] = dict(cita=objetivo[0], formula=objetivo[1])
+        return json.dumps(a)
+
+    def test_deduccion_y_contraste(self):
+        pregunta = "Si la puerta está abierta, la luz está encendida. La puerta está abierta. ¿La luz está encendida?"
+        a = self.argumentos([
+            ("Si la puerta está abierta, la luz está encendida", "implica(P,Q)"),
+            ("La puerta está abierta", "P")], ("¿La luz está encendida?", "Q"))
+        r = resolver_logica(a, pregunta)
+        e = r["verificacion_logica"]
+        self.assertEqual(e["valores_fijos"], {"P": True, "Q": True})
+        self.assertEqual(e["objetivo"], {"estado": "se_deduce", "verdaderas": 1, "falsas": 0})
+        self.assertIn("| V | V | Cumple |", r["respuesta"])
+        # No deducir Q de una implicación por sí sola.
+        a = self.argumentos([("Si la puerta está abierta, la luz está encendida", "implica(P,Q)")],
+                            ("¿La luz está encendida?", "Q"))
+        e = resolver_logica(a, pregunta)["verificacion_logica"]
+        self.assertEqual(e["compatibles"], 3)
+        self.assertEqual(e["objetivo"]["estado"], "indeterminado")
+        # No emitir un veredicto por vacuidad si las premisas son inconsistentes.
+        a = self.argumentos([("La puerta está abierta", "P"), ("No está abierta", "no(P)")],
+                            ("¿La luz está encendida?", "Q"))
+        e = resolver_logica(a, pregunta + " No está abierta")["verificacion_logica"]
+        self.assertEqual(e["estado"], "sin_solucion")
+        self.assertEqual(e["objetivo"]["estado"], "indeterminado")
+
+    def test_limites_y_citas(self):
+        for formula in ("__import__('os')", "P.__class__", "lambda: P", "X", "y(P)", "no(" * 20 + "P" + ")" * 20):
+            with self.subTest(formula=formula), self.assertRaises(ValueError):
+                resolver_logica(self.argumentos([("La puerta", formula)]), "La puerta")
+        with self.assertRaises(ValueError):
+            resolver_logica(self.argumentos([("dato inventado", "P")]), "La puerta")
+        with self.assertRaises(ValueError):
+            resolver_logica(" " * 10001, "La puerta")
+
+    def test_ruta_real_y_flujo_sin_borrador(self):
+        # Extrae las funciones reales como hacen los otros controles aislados.
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())
+        route = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                     and n.name == "procesar_chat")
+        cierre = next(n for n in ast.walk(route) if isinstance(n, ast.FunctionDef)
+                      and n.name == "finalizar_turno")
+        selector = next(n for n in ast.walk(route) if isinstance(n, ast.If)
+                        and ast.unparse(n.test) == "logica_local"
+                        and "opciones.update" in ast.unparse(n))
+        configuracion = {"logica_local": True, "opciones": {}, "HERRAMIENTA_LOGICA": HERRAMIENTA_LOGICA}
+        exec(compile(ast.Module(body=[selector], type_ignores=[]), "<selector>", "exec"), configuracion)
+        self.assertEqual(configuracion["opciones"]["tools"], [HERRAMIENTA_LOGICA])
+        self.assertEqual(configuracion["opciones"]["tool_choice"]["function"]["name"], "resolver_logica")
+        main = [n for n in tree.body if getattr(n, "name", "") in {
+            "generar_flujo_chat", "mensaje_de_chat_completo", "RespuestaModeloIncompleta"}]
+        pregunta = "Resuelve la lógica proposicional. La puerta está abierta."
+        args = self.argumentos([("La puerta está abierta", "P")])
+        llamada = NS(function=NS(name="resolver_logica", arguments=args))
+        mensaje = NS(tool_calls=[llamada], content="BORRADOR INCORRECTO")
+        completado = NS(choices=[NS(finish_reason="tool_calls", message=mensaje)])
+        flujo = Mock()
+        flujo.__enter__ = Mock(return_value=flujo)
+        flujo.__exit__ = Mock(return_value=False)
+        flujo.__iter__ = Mock(return_value=iter([NS(type="content.delta", delta="BORRADOR INCORRECTO")]))
+        flujo.get_final_completion.return_value = completado
+        create = Mock(side_effect=AssertionError("El cálculo local no debe pedir otra respuesta"))
+        web = Mock(side_effect=AssertionError("No buscar en internet"))
+        historial = []
+        env = dict(logica_local=True, pregunta=pregunta, resolver_logica=resolver_logica,
+                   guardar_en_historial=lambda *a: historial.append(a),
+                   guardar_memorias_automaticas=Mock(), registrar_latencia_chat=Mock(),
+                   monotonic=lambda: 0, json=json, web_search=web,
+                   ai_client=NS(chat=NS(completions=NS(create=create, stream=Mock(return_value=flujo)))))
+        exec(compile(ast.Module(body=[cierre, *main], type_ignores=[]), "<chat>", "exec"), env)
+        r = env["finalizar_turno"](mensaje)
+        self.assertEqual(r["verificacion_logica"]["compatibles"], 2)
+        self.assertNotIn("BORRADOR", r["respuesta"])
+        eventos = list(env["generar_flujo_chat"]({"tools": [HERRAMIENTA_LOGICA]}, env["finalizar_turno"],
+                                                 pregunta, retener_borrador=True))
+        union = "".join(eventos)
+        self.assertNotIn("BORRADOR", union)
+        self.assertIn('verificacion_logica', union)
+        llamada.function.name = "web_search"
+        self.assertEqual(env["finalizar_turno"](mensaje)["verificacion_logica"]["estado"], "sin_verificar")
+        web.assert_not_called()
+        create.assert_not_called()
+        self.assertTrue(pide_logica_proposicional(pregunta))
+        self.assertFalse(pide_logica_proposicional("Busca en internet una tabla de verdad"))
+        self.assertFalse(pide_logica_proposicional("¿Qué es la lógica proposicional?"))
+        self.assertTrue(pide_logica_proposicional("Una persona miente siempre y otra dice siempre la verdad. ¿Quién afirma lo correcto?"))
+
+    def test_restricciones_en_explicaciones(self):
+        q = "Describe qué es un bosque en menos de 15 palabras sin usar la letra a"
+        r = restriccion_creativa(q)
+        self.assertTrue(ejercicio_textual(q))
+        self.assertFalse(r.errores("Sitio con muchos pinos, robles y fresnos."))
+        for texto in ("Un bosque con ramas.", "Un b4sque.", "Un bos|que.", "Un bоsque."):
+            self.assertTrue(r.errores(texto), texto)
+        self.assertEqual(restriccion_creativa("Explica el concepto de triángulo en cinco palabras").total, 5)
+        self.assertIsNone(restriccion_creativa("Describe el clima de hoy en cinco palabras con fuentes"))
+
+
+if __name__ == "__main__":
+    unittest.main()
