@@ -82,6 +82,8 @@ from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuest
 from promedio_chat import responder_promedio
 from ecuaciones_lineales import responder_ecuacion_lineal
 from conteo_letras import responder_conteo_letras
+from texto_chat import (responder_conteo_texto, restriccion_creativa,
+                        ejercicio_textual, requiere_busqueda_directa)
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
 from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, registro_ocupado, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, pide_omitir_busqueda, sin_citas
@@ -4254,6 +4256,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("assistant", reparacion["respuesta"])
         return reparacion
     conteo = responder_conteo_letras(pregunta)
+    if conteo is None:
+        conteo = responder_conteo_texto(pregunta)
     if conteo is not None:
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", conteo)
@@ -4386,14 +4390,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         raise HTTPException(status_code=503, detail="OpenAI no esta configurado en el servidor")
 
     try:
-        # Ruta rápida: preguntas explícitamente actuales van directamente a la búsqueda.
-        # Evita una llamada extra al modelo y reduce confusiones con memoria histórica.
-        requiere_web = bool(re.search(
-            r"\b(?:busca|buscar|internet|noticias?|hoy|ayer|esta semana|"
-            r"actualidad|actualizado|recientes?|últimas?|ultimas?|enlaces?|"
-            r"fuentes?|navega|web|publicad[oa]s?|últimos días)\b",
-            pregunta, re.IGNORECASE
-        ))
+        # Solo consultas inequívocamente externas usan la ruta rápida.
+        # Los ejercicios sobre texto literal no son consultas de actualidad.
+        requiere_web = requiere_busqueda_directa(pregunta)
+        ejercicio_local = ejercicio_textual(pregunta)
+        restriccion = restriccion_creativa(pregunta)
         mostrar_fuentes, pide_anteriores = pedido_fuentes(pregunta)
         if pide_anteriores:
             historial = cargar_historial_reciente(limite=1)
@@ -4417,7 +4418,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         analisis_local = (proyecto_actual or proyecto_ambiguo) and pide_analisis and not re.search(
             r"\b(?:en internet|por internet|en la web|fuentes? externas?|noticias de (?:hoy|ayer)|"
             r"fuentes? publicas?|busqueda web|busqueda externa)\b", normal_pregunta)
-        permite_busqueda = not (analisis_local or pide_omitir_busqueda(pregunta))
+        permite_busqueda = not (ejercicio_local or analisis_local or pide_omitir_busqueda(pregunta))
         if permite_busqueda and (requiere_web or mostrar_fuentes):
             respuesta_web = web_search(pregunta, ahora)
             guardar_en_historial("user", pregunta)
@@ -4619,6 +4620,28 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 registro += SECCION + "\n".join(dict.fromkeys(fuentes_consultadas))
             guardar_en_historial("assistant", registro)
             return {"respuesta": assistant_reply}
+
+        # Las restricciones formales se verifican antes de mostrar cualquier texto,
+        # también si el cliente suele solicitar una respuesta progresiva.
+        if restriccion is not None:
+            messages.insert(1, {"role": "system", "content":
+                "En una tarea creativa con restricciones formales, entrega únicamente el texto pedido. "
+                "Respeta todas las restricciones explícitas y no añadas encabezados ni explicaciones. "
+                "Si el contenido no se puede proporcionar apropiadamente, no lo generes."})
+            for intento in range(3):
+                response = ai_client.chat.completions.create(model=MODEL, messages=messages)
+                candidato = mensaje_de_chat_completo(response, permite_herramientas=False).content or ""
+                errores = restriccion.errores(candidato)
+                if not errores:
+                    return finalizar_turno(mensaje_de_chat_completo(response, permite_herramientas=False))
+                if intento < 2:
+                    messages.extend([{"role": "assistant", "content": candidato},
+                        {"role": "system", "content": "El verificador encontró: " + "; ".join(errores) +
+                         ". Corrige únicamente el texto solicitado si es apropiado, sin encabezado."}])
+            respuesta = "No conseguí un texto que cumpla todas las restricciones verificables. No lo presentaré como correcto."
+            guardar_en_historial("user", pregunta)
+            guardar_en_historial("assistant", respuesta)
+            return {"respuesta": respuesta}
 
         opciones = dict(model=MODEL, messages=messages)
         if permite_busqueda:
