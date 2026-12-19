@@ -21,10 +21,22 @@ _PATRON_NATURAL = re.compile(
     rf"(?:letra\s+)?{_NOMBRE_LETRA}\s+en\s+(?:(?:la\s+)?palabra\s+)?{_PALABRA}[?!.]?", re.I)
 
 
+_INVERSION = re.compile(
+    rf"(?:aura[, :]*\s+)?(?:por favor[, :]*\s+)?"
+    rf"(?:escribe|escribir|invierte|invertir|pon|dime)\s+(?:(?:la\s+)?palabra\s+)?{_PALABRA}"
+    rf"\s+(?:completamente\s+)?(?:al\s+rev[eé]s|en\s+orden\s+inverso|de\s+atr[aá]s\s+hacia\s+adelante)"
+    rf"(?:\s*,?\s*(?:dejando|conservando|manteniendo|sin cambiar)\s+(?:la\s+)?(?:tilde|tildes|acentos|diacr[ií]ticos)(?:\s+(?:exactamente\s+)?en\s+(?:la\s+)?misma\s+letra)?)?[.!?]?", re.I)
+_INVERSION_DIRECTA = re.compile(
+    rf"(?:invierte|invertir)\s+(?:(?:la\s+)?palabra\s+)?{_PALABRA}[.!?]?", re.I)
+
 def responder_conteo_letras(texto):
     """Atiende preguntas completas; cualquier otra consulta sigue el flujo habitual."""
     texto = unicodedata.normalize("NFC", texto.strip())
     texto = re.sub(r"^(?:aura[, :]*\s+|por favor[, :]*\s+)", "", texto, flags=re.I)
+    inversion = _INVERSION.fullmatch(texto) or _INVERSION_DIRECTA.fullmatch(texto)
+    if inversion:
+        palabra = inversion[1]
+        return palabra[::-1]
     texto = _SEPARACION.sub("", texto)
     for patron, ingles in [*_PATRONES, (_PATRON_NATURAL, False)]:
         m = patron.fullmatch(texto)
