@@ -10,6 +10,7 @@ from fastapi.responses import Response
 
 from estudio_medios import ejecutar, ffmpeg
 from montaje_audio import opciones_reel, finalizar_audio
+from plantillas_reel import plantilla_pedida, duracion_fundido
 
 MAX_CLIP = 36 * 1024 * 1024
 MAX_TOTAL = 90 * 1024 * 1024
@@ -64,7 +65,8 @@ def plan_montaje(texto, infos):
     total = sum(infos[i][0] for i in orden)
     match = re.search(r"\b(\d+(?:[.,]\d+)?|un|una)\s*(segundos?|minutos?)\b", pedido)
     reel, _, _ = opciones_reel(texto)
-    objetivo = min(total,60) if reel else total
+    estilo = plantilla_pedida(texto)
+    objetivo = min(total,estilo.segundos if estilo else 60) if reel or estilo else total
     if match:
         valor = 1 if match[1] in {"un", "una"} else float(match[1].replace(",", "."))
         objetivo = valor * (60 if match[2].startswith("minuto") else 1)
@@ -83,9 +85,9 @@ def plan_montaje(texto, infos):
     if vertical and horizontal:
         raise HTTPException(422, "Elige un formato vertical u horizontal.")
     if not vertical and not horizontal:
-        vertical = reel or h > w
+        vertical = reel or estilo is not None or h > w
     ancho, alto = (2160, 3840) if ultra and vertical else (3840, 2160) if ultra else (1080, 1920) if vertical else (1920, 1080)
-    return orden, duraciones, ancho, alto, bool(re.search(r"\b(?:transiciones?|fundid[oa]s?)\b", pedido))
+    return orden, duraciones, ancho, alto, duracion_fundido(texto, estilo)
 
 
 def montar_videos(datos, clips, texto, cliente=None):
@@ -107,6 +109,7 @@ def montar_videos(datos, clips, texto, cliente=None):
             fuentes.append(ruta)
             infos.append(inspeccionar_clip(ruta, clip["tipo"]))
         orden, duraciones, ancho, alto, fundidos = plan_montaje(texto, infos)
+        estilo = plantilla_pedida(texto)
         argumentos, filtros, salidas = [], [], []
         sin_audio = bool(re.search(r"\b(?:sin audio|silencia(?:r|lo)?|quita(?:le)? el audio)\b", texto, re.I))
         if sin_audio:
@@ -117,8 +120,10 @@ def montar_videos(datos, clips, texto, cliente=None):
             video = (f"[{n}:v:0]trim=duration={dur},setpts=PTS-STARTPTS,fps=30,"
                      f"scale={ancho}:{alto}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                      f"pad={ancho}:{alto}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p")
+            if estilo:
+                video += f",eq=contrast={estilo.contraste}:saturation={estilo.saturacion}"
             if fundidos and d >= 1:
-                f = min(.25, d/4)
+                f = min(fundidos, d/4)
                 if n:
                     video += f",fade=t=in:st=0:d={f:.4f}"
                 if n < len(orden)-1:
