@@ -3,6 +3,7 @@ import ast
 import operator
 import re
 from fractions import Fraction
+from soluciones import Desarrollo, Paso
 
 
 class FueraDeAlcance(ValueError):
@@ -85,7 +86,7 @@ def termino(a, b):
     return f"{presentar(a)}x {'+' if b >= 0 else '-'} {presentar(abs(b))}"
 
 
-def responder_ecuacion_lineal(pregunta):
+def desarrollar_ecuacion_lineal(pregunta):
     # Sólo ecuaciones explícitas en x; los problemas en prosa y otros formatos
     # continúan por la ruta general del chat sin respuestas prefabricadas.
     if len(pregunta) > 320:
@@ -103,22 +104,42 @@ def responder_ecuacion_lineal(pregunta):
         c, d = coeficientes(der, nodo_d)
         coef, constante = a-c, d-b
     except ZeroDivisionError:
-        return "La ecuación contiene una división entre cero y no está definida."
+        aviso = "La ecuación contiene una división entre cero y no está definida."
+        return Desarrollo(pasos=[], exacto="", aproximacion="", nota=aviso, lectura=aviso)
     except (FueraDeAlcance, SyntaxError, ValueError, RecursionError):
         return None
-    pasos = (rf"1. Simplificando ambos miembros: \[{termino(a,b)}={termino(c,d)}\]"
-             "\n\n" + rf"2. Agrupando términos: \[{presentar(coef)}x={presentar(constante)}\]")
+    pasos = [
+        Paso(explicacion="Simplifica ambos miembros.",
+             formula=rf"{termino(a,b)}={termino(c,d)}"),
+        Paso(explicacion="Agrupa los términos de la incógnita.",
+             formula=rf"{presentar(coef)}x={presentar(constante)}")
+    ]
     if not coef:
         veredicto = ("Todos los números reales son soluciones." if not constante
                      else "No existe solución real: se obtiene una contradicción.")
-        return pasos + "\n\n" + veredicto
+        return Desarrollo(pasos=pasos, exacto="", aproximacion="", nota=veredicto, lectura=veredicto)
     x = constante/coef
     valor_i = sustituir(izq, nodo_i, x)
     valor_d = sustituir(der, nodo_d, x)
     if valor_i != valor_d:
-        # No anunciar un resultado que no satisface la ecuación original.
-        return "No pude verificar una solución exacta para esta ecuación."
-    return (pasos + "\n\n" + rf"3. Dividiendo por el coeficiente: \[x={presentar(x)}\]"
-            "\n\n" + rf"**Comprobación:** al sustituir \(x={presentar(x)}\), "
-            rf"el miembro izquierdo vale \({presentar(valor_i)}\) y el derecho vale "
-            rf"\({presentar(valor_d)}\). La igualdad se cumple.")
+        aviso = "No pude verificar una solución exacta para esta ecuación."
+        return Desarrollo(pasos=[], exacto="", aproximacion="", nota=aviso, lectura=aviso)
+    exacto = rf"x={presentar(x)}"
+    pasos.append(Paso(explicacion="Divide por el coeficiente.", formula=exacto))
+    pasos.append(Paso(explicacion="Comprueba sustituyendo el resultado: la igualdad se cumple.",
+                      formula=rf"{presentar(valor_i)}={presentar(valor_d)}"))
+    lectura = f"x = {x}. Al sustituir, ambos miembros valen {valor_i}; la igualdad se cumple."
+    return Desarrollo(pasos=pasos, exacto=exacto, aproximacion="", nota="", lectura=lectura)
+
+
+def responder_ecuacion_lineal(pregunta):
+    desarrollo = desarrollar_ecuacion_lineal(pregunta)
+    if desarrollo is None:
+        return None
+    bloques = [rf"{i}. {paso.explicacion} \[{paso.formula}\]"
+               for i, paso in enumerate(desarrollo.pasos, 1)]
+    if desarrollo.exacto:
+        bloques.append(rf"**Resultado:** \[{desarrollo.exacto}\]")
+    if desarrollo.nota:
+        bloques.append(desarrollo.nota)
+    return "\n\n".join(bloques)
