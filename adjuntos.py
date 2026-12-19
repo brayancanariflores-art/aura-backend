@@ -498,16 +498,28 @@ def conectar_adjuntos(app, autorizar, cliente, modelo):
         except (ValueError, KeyError, TypeError, UnicodeError, binascii.Error):
             raise HTTPException(422, "La instrucción de montaje no es válida.") from None
         total = validar_clips(clips)
-        datos = bytearray()
-        async for trozo in request.stream():
-            if len(datos) + len(trozo) > total:
-                raise HTTPException(413, "Los tamaños de los archivos no coinciden.")
-            datos.extend(trozo)
-        if len(datos) != total:
-            raise HTTPException(422, "La carga de los clips quedó incompleta.")
-        trabajo = request.headers.get("x-aura-trabajo", "")
-        return await run_in_threadpool(partial(ejecutar_edicion, trabajo, "montaje",
-                                               bytes(datos), clips=clips, texto=texto.strip()))
+        import tempfile
+        import shutil
+        from pathlib import Path
+        with tempfile.TemporaryDirectory(prefix="aura-carga-") as temporal:
+            ruta = Path(temporal) / "entrada"
+            reserva = 512 * 1024 * 1024
+            if total * 2 + reserva > shutil.disk_usage(temporal).free:
+                raise HTTPException(413, "No hay suficiente almacenamiento temporal para estos videos originales.")
+            recibidos = 0
+            with ruta.open("wb") as archivo:
+                async for trozo in request.stream():
+                    recibidos += len(trozo)
+                    if recibidos > total:
+                        raise HTTPException(413, "Los tamaños de los archivos no coinciden.")
+                    if len(trozo) + reserva > shutil.disk_usage(temporal).free:
+                        raise HTTPException(413, "No hay suficiente almacenamiento temporal.")
+                    await run_in_threadpool(archivo.write, trozo)
+            if recibidos != total:
+                raise HTTPException(422, "La carga de los clips quedó incompleta.")
+            trabajo = request.headers.get("x-aura-trabajo", "")
+            return await run_in_threadpool(partial(ejecutar_edicion, trabajo, "montaje",
+                                                   ruta, clips=clips, texto=texto.strip()))
 
     @app.post("/chat/adjunto", dependencies=[Depends(autorizar)])
     async def adjunto(request: Request):
