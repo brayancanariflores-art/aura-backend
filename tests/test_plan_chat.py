@@ -1490,7 +1490,7 @@ class ChatPrivado(unittest.TestCase):
             return self.chat.post(f'/autonomia/ejecuciones/{eid}/revision-espacio', headers=self.headers,
                                   json={'revision':resultado['revision'], 'destino':destino, 'confirmar':confirmar})
         self.assertEqual(renovar('r-' + str(uuid.uuid4()), True).status_code, 409)
-        self.assertEqual(renovar(nueva, False).json()['pasos'], [1, 3])
+        self.assertEqual(renovar(nueva, False).json()['pasos'], [1, 2, 3])
         self.assertEqual(motor.obtener(eid), resultado)
         vinculada = renovar(nueva, True).json()
         self.assertEqual(vinculada['estado'], 'bloqueada')
@@ -1500,7 +1500,9 @@ class ChatPrivado(unittest.TestCase):
         motor.continuar(eid)
         final = motor.obtener(eid)
         self.assertEqual(final['estado'], 'finalizada')
-        self.assertEqual([e['diagrama']['revision'] for e in final['evidencias']], [origen, origen, nueva, nueva])
+        self.assertEqual([e['diagrama']['revision'] for e in final['evidencias']], [origen, origen, nueva, nueva, nueva])
+        revalidada, = [e['detalle'] for e in final['historial'] if e['evento'] == 'anticipacion_revalidada']
+        self.assertEqual((revalidada['tarea_id'], revalidada['diagrama']['revision']), (segunda, nueva))
 
 
     def test_borrador_prioriza_la_tarea_con_requisitos_comprobados(self):

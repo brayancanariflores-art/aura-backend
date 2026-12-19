@@ -192,9 +192,11 @@ class Ejecuciones:
             paso = alcance[indice]
             if self._comprobacion_actual(fila, paso).get('revision_propuesta') != destino:
                 raise HTTPException(409, 'La revisión propuesta ya no permite verificar este paso.')
-            anticipados = self._anticipados(db, fila)
+            # También se van a releer los pasos anticipados aún no recorridos.
+            # Inclúyelos en la vista previa y en la misma decisión explícita;
+            # no se cambia la revisión que acredita su evidencia histórica.
             pasos = [n for n, p in enumerate(alcance[indice:], indice + 1)
-                     if n not in anticipados and p.get('diagrama') == paso['diagrama']]
+                     if p.get('diagrama') == paso['diagrama']]
             detalle = {'pasos': pasos, 'origen': paso['diagrama']['revision'], 'destino': destino}
             if not confirmar:
                 return {'estado': 'vista_previa', 'revision': revision, **detalle}
