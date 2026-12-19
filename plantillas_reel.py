@@ -27,7 +27,7 @@ PLANTILLAS = {
     "urbana": EstiloReel("Urbana",25,0,1.15,.93,120,.16,True),
     "tutorial": EstiloReel("Tutorial",60,.12,1.02,1.0,78,.055,False),
     "minimalista": EstiloReel("Minimalista",30,.45,1.0,.94,68,.065,False),
-    "eventos": EstiloReel("Eventos",45,.3,1.04,1.08,100,.14,True),
+    "eventos": EstiloReel("Eventos",45,.48,1.06,1.10,108,.19,True),
     "deportiva": EstiloReel("Deportiva",25,0,1.12,1.1,128,.18,True),
 }
 
