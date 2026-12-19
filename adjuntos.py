@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from uuid import UUID
 from ediciones_chat import ejecutar_edicion, cancelar
-from imagenes_ia import pedir_imagen
+from imagenes_ia import pedir_imagen, tamano_ultra
 from reels_chat import conectar_reels
 from formato_chat import lienzo_pedido
 from estatica_vigas import Viga, desarrollar_viga
@@ -296,6 +296,16 @@ def consultar_adjunto(cliente, modelo, contenido, texto):
     return {"respuesta": texto_final}
 
 
+def calidad_foto(texto):
+    pedido = texto.partition("\nContexto de la conversación:")[0].casefold()
+    ultra = r"\b(?:ultra\s*(?:hd|alta\s+calidad|calidad|resoluci[oó]n)|calidad\s+ultra|uhd|4k|s[uú]per\s+calidad)\b"
+    alta = r"\b(?:alta\s+calidad|calidad\s+alta|m[aá]xima\s+calidad)\b"
+    if re.search(r"\b(?:sin|no)\s+(?:usar\s+)?(?:modo\s+)?(?:" + ultra + "|" + alta + ")", pedido):
+        return "medium", False
+    es_ultra = bool(re.search(ultra, pedido))
+    return ("high" if es_ultra or re.search(alta, pedido) else "medium"), es_ultra
+
+
 def formato_imagen(texto):
     try:
         return lienzo_pedido(texto)
@@ -312,7 +322,7 @@ def lienzo_modelo(medidas):
     return "1536x1024" if ancho > alto else "1024x1536"
 
 
-def ajustar_lienzo(datos, medidas):
+def ajustar_lienzo(datos, medidas, *, alta_calidad=False):
     if not medidas:
         return datos
     with Image.open(io.BytesIO(datos)) as fuente:
@@ -325,7 +335,7 @@ def ajustar_lienzo(datos, medidas):
         fondo.paste(contenido, ((medidas[0] - contenido.width) // 2, (medidas[1] - contenido.height) // 2))
         contenido = fondo
     salida = io.BytesIO()
-    contenido.save(salida, "JPEG", quality=92)
+    contenido.save(salida, "JPEG", **({"quality": 96, "subsampling": 0} if alta_calidad else {"quality": 92}))
     return salida.getvalue()
 
 
@@ -359,6 +369,7 @@ def procesar(tipo, datos, texto, cliente, modelo, modo="editar"):
         from video_chat import editar_video
         return editar_video(tipo, datos, texto, cliente, modelo)
     if tipo.startswith("image/"):
+        calidad, ultra = calidad_foto(texto) if modo == "editar" else ("medium", False)
         try:
             with Image.open(io.BytesIO(datos)) as entrada:
                 if entrada.format not in {"JPEG", "PNG", "WEBP"}:
@@ -367,7 +378,8 @@ def procesar(tipo, datos, texto, cliente, modelo, modo="editar"):
                     raise HTTPException(422, "La imagen supera el límite de 24 megapíxeles.")
                 imagen = ImageOps.exif_transpose(entrada).convert("RGBA")
                 medidas_originales = imagen.size
-                imagen.thumbnail((2048, 2048))
+                lado = 3072 if ultra else 2048
+                imagen.thumbnail((lado, lado), Image.Resampling.LANCZOS)
         except (OSError, UnidentifiedImageError, ValueError, Image.DecompressionBombError):
             raise HTTPException(422, "La imagen no se puede abrir. Prueba con una foto JPG o PNG.") from None
         if modo == "consultar":
@@ -387,18 +399,22 @@ def procesar(tipo, datos, texto, cliente, modelo, modo="editar"):
             return Response(salida.getvalue(), media_type="image/png")
         if cliente is None:
             raise HTTPException(503, "La edición con IA no está configurada.")
-        medidas = formato_imagen(texto) or medidas_originales
+        medidas = formato_imagen(texto) or (tamano_ultra(medidas_originales) if ultra else medidas_originales)
         imagen.save(salida, "PNG")
+        opciones_calidad = {"quality": calidad, **({"medidas_ultra": medidas} if ultra else {})} if calidad == "high" else {}
+        guia_calidad = ("Si solo se solicita mejorar calidad, preserva composición, identidad, rasgos, "
+                        "proporciones, colores y texto. Mejora nitidez natural y reduce ruido sin inventar "
+                        "detalles ni alterar personas. " if calidad == "high" else "")
         resultado = pedir_imagen(cliente, image=("foto.png", salida.getvalue(), "image/png"),
             prompt=("Aplica solo los cambios pedidos. Conserva la identidad y los rasgos de cada persona de la foto "
                     "salvo que la petición indique expresamente un cambio específico. Para un ajuste de letras, "
                     "localiza el bloque por su frase, función o ubicación y modifica solo ese bloque en la "
                     "imagen de referencia. Respeta las palabras, el idioma, la identidad de la marca y los "
-                    "otros elementos. Interpreta más chico o más grande de manera proporcional. Petición: " + texto),
-            size=lienzo_modelo(medidas))
+                    "otros elementos. Interpreta más chico o más grande de manera proporcional. " + guia_calidad + "Petición: " + texto),
+            size=lienzo_modelo(medidas), **opciones_calidad)
         if not resultado.data or not resultado.data[0].b64_json:
             raise HTTPException(502, "El editor no devolvió la foto.")
-        return Response(ajustar_lienzo(base64.b64decode(resultado.data[0].b64_json, validate=True), medidas),
+        return Response(ajustar_lienzo(base64.b64decode(resultado.data[0].b64_json, validate=True), medidas, alta_calidad=calidad == "high"),
                         media_type="image/jpeg")
 
     if cliente is None:
