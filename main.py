@@ -82,7 +82,7 @@ from calendario_chat import contexto_fecha, fecha_larga, hora_del_chat, respuest
 from promedio_chat import responder_promedio
 from ecuaciones_lineales import responder_ecuacion_lineal
 from conteo_letras import responder_conteo_letras
-from validacion_cognitiva import restricciones, errores_restricciones, es_autosuficiente, requiere_busqueda_directa, necesita_revision
+from validacion_cognitiva import restricciones, errores_restricciones, es_autosuficiente, requiere_busqueda_directa, necesita_revision, seleccionar_revision
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
 from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, registro_ocupado, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, pide_omitir_busqueda, sin_citas
@@ -4631,11 +4631,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     except Exception:
                         logger.warning("No se pudo revisar el borrador cognitivo")
                         break
-                    if candidato and candidato.strip():
-                        assistant_reply = candidato.strip()
-                    if not restricciones_texto:
-                        break
-                    fallos = errores_restricciones(assistant_reply, restricciones_texto)
+                    assistant_reply, fallos = seleccionar_revision(
+                        assistant_reply, candidato, restricciones_texto, fallos)
                     if not fallos:
                         break
                 if restricciones_texto and errores_restricciones(assistant_reply, restricciones_texto):

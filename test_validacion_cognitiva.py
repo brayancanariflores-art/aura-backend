@@ -2,7 +2,7 @@ import unittest
 
 from conteo_letras import responder_conteo_letras as cuenta
 from validacion_cognitiva import (es_autosuficiente, requiere_busqueda_directa,
-                                  restricciones, errores_restricciones, necesita_revision)
+                                  restricciones, errores_restricciones, necesita_revision, seleccionar_revision)
 
 
 class ValidacionCognitivaTest(unittest.TestCase):
@@ -47,6 +47,14 @@ class ValidacionCognitivaTest(unittest.TestCase):
             self.assertTrue(errores_restricciones("Luz azul del cielo nocturno", r))
         r = restricciones("Escribe exactamente dos palabras, la segunda palabra sea café")
         self.assertFalse(errores_restricciones("Mi cafe\u0301", r))
+
+    def test_revision_conserva_borrador_que_cumple(self):
+        reglas = restricciones("Escribe exactamente tres palabras sin usar la letra a")
+        bueno, malo = "Un cielo gris", "La casa blanca"
+        fallos = errores_restricciones(malo, reglas)
+        self.assertEqual(seleccionar_revision(bueno, malo, reglas, []), (bueno, []))
+        self.assertEqual(seleccionar_revision(malo, bueno, reglas, fallos), (bueno, []))
+        self.assertEqual(seleccionar_revision(malo, malo, reglas, fallos), (malo, fallos))
 
     def test_inversion_unicode(self):
         for palabra, esperada in (("murciélago","ogaléicrum"),("pingüino","oniügnip"),("cañón","nóñac"),("Árbol","lobrÁ")):

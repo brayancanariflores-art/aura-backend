@@ -99,6 +99,17 @@ def errores_restricciones(respuesta, r):
         errores.append("no contiene palabras")
     return errores
 
+def seleccionar_revision(borrador, candidato, reglas, fallos_previos):
+    """Conserva un borrador válido si la revisión incumple una restricción."""
+    if not candidato or not candidato.strip():
+        return borrador, fallos_previos
+    candidato = candidato.strip()
+    fallos = errores_restricciones(candidato, reglas) if reglas else []
+    if fallos and not fallos_previos:
+        return borrador, fallos_previos
+    return candidato, fallos
+
+
 _EXPLICITA = re.compile(r"\b(?:busca(?:r|me)?\s+(?:en|por)\s+(?:internet|la web)|(?:consulta|investiga|verifica)\s+(?:en|por|con)\s+(?:internet|la web|fuentes)|dame\s+(?:las\s+)?(?:noticias|fuentes|enlaces)|noticias de (?:hoy|ayer)|busqueda web)\b")
 _ACTUAL = re.compile(r"\b(?:noticias?|actualidad|cotizacion(?:es)?|pronostico|clima|tiempo meteorologico|trafico|resultados deportivos|precio actual|ultimas noticias|que paso hoy|que ocurrio hoy|que esta pasando)\b")
 def es_autosuficiente(texto):
