@@ -1,0 +1,33 @@
+import unittest
+from texto_chat import responder_conteo_texto, restriccion_creativa, requiere_busqueda_directa, ejercicio_textual
+
+class TextoChat(unittest.TestCase):
+    def test_counts(self):
+        for q, n, tipo in [
+            ('¿Cuántas palabras hay en "Hoy llueve en casa"?', 4, 'palabras'),
+            ('Cuenta las palabras de este texto: uno dos tres', 3, 'palabras'),
+            ('¿Cuántas letras tiene la palabra ferrocarril?', 11, 'letras'),
+            ('Cuenta las letras de esta frase: ¡hola, mundo!', 9, 'letras'),
+            ('Cuenta las palabras de esta frase: "hola, mundo"', 2, 'palabras'),
+            ('¿Cuántas letras hay en "cañón"?', 5, 'letras'),
+        ]:
+            with self.subTest(q=q):
+                self.assertEqual(responder_conteo_texto(q), f'Total: {n} {tipo}.')
+        self.assertIsNone(responder_conteo_texto('¿Cuántas palabras hay en mi proyecto?'))
+        self.assertIsNone(responder_conteo_texto('Cuántas r hay en strawberry'))
+    def test_restriccion(self):
+        r = restriccion_creativa('Escribe una frase sin la letra e con 4 palabras exactas')
+        self.assertFalse(r.errores('Hoy cantan dos gatos'))
+        self.assertTrue(r.errores('Hoy cantan dos bebés'))
+        self.assertTrue(r.errores('Hoy cantan gatos'))
+        self.assertIsNone(restriccion_creativa('¿Qué es un lipograma?'))
+    def test_web(self):
+        for q in ['Dame las noticias de hoy', 'Busca en internet la última versión', 'Clima de hoy en Newark']:
+            self.assertTrue(requiere_busqueda_directa(q), q)
+        for q in ['Escribe una historia sobre las noticias de hoy', 'Cuenta las palabras de esta frase: hoy hay noticias', '¿Qué significa la palabra noticias?', 'Hoy estudié matemáticas', 'Traduce esta frase: latest news']:
+            self.assertFalse(requiere_busqueda_directa(q), q)
+        self.assertTrue(ejercicio_textual('Escribe una historia sobre las noticias de hoy'))
+        self.assertFalse(ejercicio_textual('Dame las noticias de hoy'))
+
+if __name__ == '__main__':
+    unittest.main()
