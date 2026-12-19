@@ -4,6 +4,17 @@ from fuentes_chat import pedido_fuentes
 from texto_chat import responder_conteo_texto, restriccion_creativa, requiere_busqueda_directa, ejercicio_textual, generar_texto_verificado
 
 class TextoChat(unittest.TestCase):
+    def test_prefijos_y_posiciones(self):
+        for prefijo in ("p", "m", "z"):
+            regla = restriccion_creativa(f"Escribe una frase de 4 palabras donde la segunda palabra sea 'luz' y ninguna palabra empiece con '{prefijo}'")
+            self.assertEqual(regla.prefijos_prohibidos, (prefijo,))
+            self.assertFalse(regla.errores("La luz brilla aquí"))
+            self.assertTrue(regla.errores(f"La luz brilla {prefijo}ato"))
+            self.assertTrue(regla.errores("Brilla la luz aquí"))
+        regla = restriccion_creativa("Describe un aparato en una frase de entre 12 y 18 palabras, sin usar la letra 'o'")
+        self.assertFalse(regla.errores("Sirve para llamar, mandar mensajes, sacar imágenes y acceder a internet mediante pantalla táctil"))
+        self.assertTrue(regla.errores("Sirve para llamar por teléfono"))
+
     def test_invertir_literal_con_acentos(self):
         from texto_chat import responder_conteo_texto
         self.assertEqual(responder_conteo_texto("Escribe la palabra pingu\u0308ino al revés"), "oniügnip")
