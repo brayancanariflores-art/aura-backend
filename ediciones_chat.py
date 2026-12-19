@@ -98,7 +98,7 @@ def trabajador(accion, carpeta):
             salida = Response(b"")
         elif accion == "montaje":
             from montaje_video import montar_videos
-            salida = montar_videos((carpeta / "entrada").read_bytes(), **parametros)
+            salida = montar_videos((carpeta / "entrada").read_bytes(), cliente=cliente, **parametros)
         else:
             from adjuntos import generar_diseno, procesar
             if accion == "diseno":
