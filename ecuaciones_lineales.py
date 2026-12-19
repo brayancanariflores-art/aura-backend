@@ -11,6 +11,9 @@ class FueraDeAlcance(ValueError):
 
 def analizar(texto):
     texto = texto.replace("−", "-").replace("×", "*").replace("÷", "/")
+    # "1/2x" puede indicar (1/2)*x o 1/(2*x); no elegir sin aclaración.
+    if re.search(r"/\s*(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\s*[x(]", texto):
+        raise FueraDeAlcance()
     # Multiplicación implícita habitual: 2x, 2(x+1), (x+1)2, (x+1)(x-1).
     texto = re.sub(r"(?<=[0-9x)])\s*(?=[x(])|(?<=\))\s*(?=[0-9])", "*", texto)
     if not re.fullmatch(r"[0-9x+\-*/().\s]+", texto) or "**" in texto or "//" in texto:
