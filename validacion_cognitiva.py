@@ -42,14 +42,22 @@ def restricciones(texto):
     prohibida = _NOMBRES.get(letra[1],letra[1]) if letra else None
     if prohibida and len(prohibida)!=1:
         prohibida=None
-    limite = re.search(rf"\b(menos de|como maximo|maximo(?: de)?|hasta|exactamente|no mas de|al menos)\s+({_NUM})\s+palabras\b",t)
-    maximo=minimo=None
-    if limite:
-        n=numero(limite[2])
-        if limite[1]=="menos de": maximo=n-1
-        elif limite[1]=="al menos": minimo=n
-        elif limite[1]=="exactamente": minimo=maximo=n
-        else: maximo=n
+    minimos = []
+    maximos = []
+    for rango in re.finditer(rf"\bentre\s+({_NUM})\s+y\s+({_NUM})\s+palabras\b", t):
+        minimos.append(numero(rango[1]))
+        maximos.append(numero(rango[2]))
+    for limite in re.finditer(
+        rf"\b(menos de|como maximo|maximo(?: de)?|hasta|exactamente|no mas de|al menos)\s+({_NUM})\s+palabras\b", t
+    ):
+        tipo, cantidad = limite.groups()
+        n = numero(cantidad)
+        if tipo in ("al menos", "exactamente"):
+            minimos.append(n)
+        if tipo != "al menos":
+            maximos.append(n - 1 if tipo == "menos de" else n)
+    minimo = max(minimos, default=None)
+    maximo = min(maximos, default=None)
     # Conserva los diacríticos de la palabra solicitada para la comparación exacta.
     original = unicodedata.normalize("NFC", texto.casefold())
     def palabra_exacta(m):
@@ -66,6 +74,7 @@ def restricciones(texto):
 
 def errores_restricciones(respuesta, r):
     errores=[]
+    respuesta = unicodedata.normalize("NFC", respuesta)
     t=normal(respuesta)
     if r.letra and r.letra in t:
         errores.append("contiene la letra prohibida")

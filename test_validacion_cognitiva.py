@@ -37,6 +37,17 @@ class ValidacionCognitivaTest(unittest.TestCase):
         self.assertTrue(errores_restricciones("Un niño feliz", otro))
         self.assertFalse(errores_restricciones("Un cielo gris", otro))
 
+    def test_limites_combinados_y_acentos_descompuestos(self):
+        for pedido in ("al menos dos palabras y como máximo cuatro palabras",
+                       "entre dos y cuatro palabras"):
+            r = restricciones("Escribe " + pedido)
+            self.assertTrue(errores_restricciones("Luz", r))
+            self.assertFalse(errores_restricciones("Luz azul", r))
+            self.assertFalse(errores_restricciones("Luz azul del cielo", r))
+            self.assertTrue(errores_restricciones("Luz azul del cielo nocturno", r))
+        r = restricciones("Escribe exactamente dos palabras, la segunda palabra sea café")
+        self.assertFalse(errores_restricciones("Mi cafe\u0301", r))
+
     def test_inversion_unicode(self):
         for palabra, esperada in (("murciélago","ogaléicrum"),("pingüino","oniügnip"),("cañón","nóñac"),("Árbol","lobrÁ")):
             self.assertEqual(cuenta(f"Escribe la palabra {palabra} completamente al revés, dejando la tilde exactamente en la misma letra"), esperada)
