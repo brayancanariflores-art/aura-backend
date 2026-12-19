@@ -3,14 +3,38 @@ import logging
 import os
 import re
 import time
+from math import sqrt
 
 from fastapi import HTTPException
 
 
-def pedir_imagen(cliente, prompt, size, *, image=None):
+def tamano_ultra(medidas):
+    ancho, alto = medidas
+    escala = min(3840 / max(ancho, alto), sqrt(8_294_400 / (ancho * alto)))
+    return max(1, int(ancho * escala)), max(1, int(alto * escala))
+
+
+def tamano_nativo_ultra(medidas):
+    ancho, alto = medidas
+    if not 1/3 <= ancho/alto <= 3:
+        return None
+    ancho, alto = tamano_ultra(medidas)
+    ancho, alto = max(16, ancho // 16 * 16), max(16, alto // 16 * 16)
+    if not 1/3 <= ancho/alto <= 3 or not 655_360 <= ancho*alto <= 8_294_400:
+        return None
+    return f"{ancho}x{alto}"
+
+
+def pedir_imagen(cliente, prompt, size, *, image=None, quality="medium", medidas_ultra=None):
     modelo = os.getenv("AURA_MODELO_IMAGEN", "").strip() or "gpt-image-2.6-flare"
+    if quality not in {"medium", "high"}:
+        raise ValueError("Calidad de imagen no admitida.")
+    # Las variantes con dimensiones personalizadas permiten un lienzo de hasta
+    # 3840 px por lado y 8.294.400 píxeles. Otros modelos mantienen su tamaño estándar.
+    if medidas_ultra and re.fullmatch(r"gpt-image-2\.[56]-(?:sunburst|flare)(?:-.*)?", modelo):
+        size = tamano_nativo_ultra(medidas_ultra) or size
     imagenes = cliente.with_options(timeout=150, max_retries=0).images
-    opciones = dict(model=modelo, prompt=prompt, size=size, quality="medium", output_format="jpeg", n=1)
+    opciones = dict(model=modelo, prompt=prompt, size=size, quality=quality, output_format="jpeg", n=1)
     # Un solo reintento ante rechazo explícito por límite temporal.
     # No repetir timeouts ni errores ambiguos: podrían duplicar cargos.
     for intento in range(2):
