@@ -32,6 +32,20 @@ def responder_conteo_letras(texto):
     texto = unicodedata.normalize("NFC", texto.strip())
     texto = re.sub(r"^(?:aura[, :]+|por favor[, :]+)", "", texto, flags=re.I)
     texto = _SEPARACION.sub("", texto)
+    # A quoted span is a literal, not a request to infer spelling or search.
+    frase = (
+        r"""(?:(?:la|el|esta|este)\s+(?:frase|texto|oraci[oó]n|palabra)\s*)?"""
+        r"""(?:"([^"\n]+)"|“([^”\n]+)”|«([^»\n]+)»|'([^'\n]+)')[?!.]?""")
+    for inicio in (
+        rf"¿?cu[aá]ntas?\s+(?:letras?\s+)?{_LETRA}\s+(?:hay|aparecen|tiene|contiene)\s+(?:en\s+)?",
+        rf"¿?cu[aá]ntas?\s+veces\s+(?:aparece|se\s+repite|est[aá]|figura)\s+(?:la\s+)?(?:letra\s+)?{_NOMBRE_LETRA}\s+en\s+",
+    ):
+        literal = re.fullmatch(inicio + frase, texto, re.I)
+        if literal:
+            letra = _NOMBRES.get(literal[1].casefold(), literal[1])
+            contenido = next(x for x in literal.groups()[1:] if x is not None)
+            if len(letra) == 1 and len(contenido) <= 500:
+                return _formatear(letra, "".join(c for c in contenido if c.isalpha()), False, frase=True)
     for patron, ingles in _PATRONES:
         m = patron.fullmatch(texto)
         if not m:
@@ -42,10 +56,15 @@ def responder_conteo_letras(texto):
             return None
         if not letra.isalpha() or not palabra.isalpha():
             return None
-        posiciones = [str(i) for i, c in enumerate(palabra, 1) if c.casefold() == letra.casefold()]
-        secuencia = " – ".join(palabra)
-        ubicacion = ", ".join(posiciones) if posiciones else ("none" if ingles else "ninguna")
-        if ingles:
-            return f"Letters: {secuencia}.\nPositions of {letra}: {ubicacion}.\nTotal: {len(posiciones)}."
-        return f"Secuencia: {secuencia}.\nPosiciones de {letra}: {ubicacion}.\nTotal: {len(posiciones)}."
+        return _formatear(letra, palabra, ingles)
     return None
+
+
+def _formatear(letra, palabra, ingles, *, frase=False):
+    posiciones = [str(i) for i, c in enumerate(palabra, 1) if c.casefold() == letra.casefold()]
+    secuencia = " – ".join(palabra) or ("none" if ingles else "ninguna")
+    ubicacion = ", ".join(posiciones) if posiciones else ("none" if ingles else "ninguna")
+    if ingles:
+        return f"Letters: {secuencia}.\nPositions of {letra}: {ubicacion}.\nTotal: {len(posiciones)}."
+    nota = " (solo letras; sin espacios ni signos)" if frase else ""
+    return f"Secuencia{nota}: {secuencia}.\nPosiciones de {letra}: {ubicacion}.\nTotal: {len(posiciones)}."

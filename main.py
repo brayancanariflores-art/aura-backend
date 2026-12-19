@@ -83,7 +83,7 @@ from promedio_chat import responder_promedio
 from ecuaciones_lineales import responder_ecuacion_lineal
 from conteo_letras import responder_conteo_letras
 from texto_chat import (responder_conteo_texto, restriccion_creativa,
-                        ejercicio_textual, requiere_busqueda_directa)
+                        ejercicio_textual, requiere_busqueda_directa, generar_texto_verificado)
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
 from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, registro_ocupado, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, pide_omitir_busqueda, sin_citas
@@ -4433,7 +4433,9 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             return {"respuesta": respuesta, "estado_contexto": "requiere_aclaracion"}
 
         instruccion_web = (
-            "Para noticias, información de hoy o enlaces actuales utiliza web_search."
+            "Para noticias, información de hoy o enlaces actuales utiliza web_search. "
+            "No confundas datos hipotéticos o palabras de un texto citado con una solicitud de actualidad; "
+            "si el ejercicio es autosuficiente, resuélvelo con sus datos."
             if permite_busqueda else
             "Responde con la información disponible en este turno. Señala los datos que no puedas verificar."
         )
@@ -4471,6 +4473,10 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     "Evita usar «estoy aquí» como muletilla o encadenar variantes de la misma oferta. "
                     "Si ya ofreciste algo y la persona acepta, hazlo. Cuando la respuesta ya esté completa, "
                     "termina ahí. Haz una pregunta breve si ayuda a entender lo que la persona quiere contar. "
+                    "Antes de explicar un hecho comprueba la premisa; si la corriges, no la sustituyas por datos no sustentados. "
+                    "En historia verifica la cronología de los detalles adicionales o expresa incertidumbre; no inventes fuentes. "
+                    "En lógica separa las condiciones dadas de las inferencias y no afirmes una solución única si hay alternativas compatibles. "
+                    "En porcentajes sucesivos comprueba la base de cada periodo antes de combinar los cambios. "
                     "En matemáticas, ciencias, ingeniería, tablas, código y datos estructurados usa cifras, símbolos y unidades exactas. "
                     "Escribe las fórmulas matemáticas con delimitadores LaTeX: \\( ... \\) en línea y \\[ ... \\] en bloque. "
                     "No muestres barras de comandos LaTeX sueltas ni fórmulas dentro de bloques de código, salvo si piden el código. "
@@ -4624,21 +4630,29 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         # Las restricciones formales se verifican antes de mostrar cualquier texto,
         # también si el cliente suele solicitar una respuesta progresiva.
         if restriccion is not None:
+            if restriccion.conflicto():
+                respuesta = "Las restricciones son incompatibles o exceden el límite de 500 palabras; necesito que ajustes alguna."
+                guardar_en_historial("user", pregunta)
+                guardar_en_historial("assistant", respuesta)
+                return {"respuesta": respuesta}
             messages.insert(1, {"role": "system", "content":
                 "En una tarea creativa con restricciones formales, entrega únicamente el texto pedido. "
                 "Respeta todas las restricciones explícitas y no añadas encabezados ni explicaciones. "
                 "Si el contenido no se puede proporcionar apropiadamente, no lo generes."})
-            for intento in range(3):
-                response = ai_client.chat.completions.create(model=MODEL, messages=messages)
-                candidato = mensaje_de_chat_completo(response, permite_herramientas=False).content or ""
-                errores = restriccion.errores(candidato)
-                if not errores:
-                    return finalizar_turno(mensaje_de_chat_completo(response, permite_herramientas=False))
-                if intento < 2:
-                    messages.extend([{"role": "assistant", "content": candidato},
+            def generar_candidato(anterior, errores):
+                if errores:
+                    messages.extend([{"role": "assistant", "content": anterior},
                         {"role": "system", "content": "El verificador encontró: " + "; ".join(errores) +
                          ". Corrige únicamente el texto solicitado si es apropiado, sin encabezado."}])
+                response = ai_client.chat.completions.create(model=MODEL, messages=messages)
+                return mensaje_de_chat_completo(response, permite_herramientas=False)
+
+            candidato, errores_finales = generar_texto_verificado(restriccion, generar_candidato)
+            if candidato is not None:
+                return finalizar_turno(candidato)
             respuesta = "No conseguí un texto que cumpla todas las restricciones verificables. No lo presentaré como correcto."
+            if errores_finales:
+                respuesta += " Última comprobación: " + "; ".join(errores_finales) + "."
             guardar_en_historial("user", pregunta)
             guardar_en_historial("assistant", respuesta)
             return {"respuesta": respuesta}

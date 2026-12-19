@@ -31,8 +31,22 @@ _INVERTIR_LITERAL = re.compile(
     re.I,
 )
 
+_INVERTIR_FRASE = re.compile(
+    r"""(?:invierte|escribe al rev[eé]s)\s+(?:la frase\s+|el texto\s+)?"""
+    r"""(?:"([^"]+)"|“([^”]+)”|«([^»]+)»|'([^']+)')"""
+    r"""\s+(letra por letra|car[aá]cter por car[aá]cter|palabra por palabra)[.!?]?""",
+    re.I | re.S)
+
 def responder_conteo_texto(texto):
     texto = normal(texto.strip())
+    frase = _INVERTIR_FRASE.fullmatch(texto)
+    if frase:
+        dato = next(x for x in frase.groups()[:-1] if x is not None)
+        if frase[5].casefold() == "palabra por palabra":
+            # Reverse tokens while keeping the original whitespace positions.
+            tokens = iter(reversed(re.findall(r"\S+", dato)))
+            return re.sub(r"\S+", lambda _: next(tokens), dato)
+        return dato[::-1]
     literal = _INVERTIR_LITERAL.fullmatch(texto)
     if literal:
         return literal[1][::-1]
@@ -64,7 +78,29 @@ _FUENTES_SOBRE = re.compile(
     r"\s+(?:sobre|acerca de|para verificar|para contrastar)\b", re.I)
 _CLASE = re.compile(r"\b(?:frase|oraci[oó]n|p[aá]rrafo|texto|poema|cuento|relato|historia|lipograma|acrostico|acr[oó]stico|noticia ficticia)\b", re.I)
 _PROHIBIDA = re.compile(r"""(?:sin\s+(?:usar\s+|utilizar\s+|incluir\s+|emplear\s+)?(?:la\s+)?letra\s+|ni\s+(?:la\s+)?letra\s+|(?:prohibid[ao]|evita)\s+(?:usar\s+)?(?:la\s+)?letra\s+)["'«“]?([^\W\d_])["'»”]?(?!\w)""", re.I)
-_EXACTAS = re.compile(r"\b(?:exactamente\s+(\d{1,4})\s+palabras|(?:de|con)\s+(\d{1,4})\s+palabras(?:\s+exactas)?(?!\s+(?:o|como|aproximadamente)))\b", re.I)
+_NUMEROS = dict(zip("cero una dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciséis diecisiete dieciocho diecinueve veinte".split(), range(21)))
+_NUMEROS.update({"un": 1, "uno": 1, "treinta": 30, "cuarenta": 40, "cincuenta": 50, "cien": 100})
+_NUM = r"(?:\d{1,4}|" + "|".join(_NUMEROS) + r")"
+_ORDINALES = dict(zip("primera segunda tercera cuarta quinta sexta séptima octava novena décima undécima duodécima".split(), range(1, 13)))
+_ORD = r"(?:\d{1,3}(?:[ºª])?|" + "|".join(_ORDINALES) + r")"
+def _numero(valor):
+    return int(valor) if valor.isdigit() else _NUMEROS[valor.casefold()]
+
+def _ordinal(valor):
+    return int(valor.rstrip("ºª")) if valor.rstrip("ºª").isdigit() else _ORDINALES[valor.casefold()]
+
+_EXACTAS = re.compile(rf"\b(?:exactamente\s+({_NUM})\s+palabras|(?:de|con)\s+({_NUM})\s+palabras(?:\s+exactas)?(?!\s+(?:o|como|aproximadamente)))\b", re.I)
+_LIMITES = re.compile(rf"\b(menos de|como máximo|máximo(?: de)?|hasta|no más de|al menos)\s+({_NUM})\s+palabras\b", re.I)
+_RANGO = re.compile(rf"\bentre\s+({_NUM})\s+y\s+({_NUM})\s+palabras\b", re.I)
+_POSICIONES = re.compile(
+    rf"\b(?:la\s+)?({_ORD})\s+palabra\s+(?:sea|debe\s+ser|tiene\s+que\s+ser)\s+"
+    r"""["'«“]?([^\W_]+(?:[-’'][^\W_]+)*)""", re.I)
+_POSICIONES_NUM = re.compile(
+    r"""\bpalabra\s+(?:número\s+)?(\d{1,3})\s+(?:sea|debe\s+ser)\s+["'«“]?([^\W_]+(?:[-’'][^\W_]+)*)""", re.I)
+_SIN_REPETIR = re.compile(
+    r"\b(?:sin repetir (?:ninguna |las )?palabras?|no repitas (?:ninguna )?palabras?|"
+    r"sin palabras repetidas|ninguna palabra se repita|palabras (?:distintas|diferentes|únicas)|cada palabra (?:solo|solamente) una vez)\b", re.I)
+
 def _errores_lipograma(texto, prohibidas):
     # Comparar formas tipográficas equivalentes y conservar la distinción n/ñ.
     caracteres = unicodedata.normalize("NFKC", texto).casefold()
@@ -86,25 +122,97 @@ def _errores_lipograma(texto, prohibidas):
 class Restriccion:
     prohibidas: tuple
     total: int | None
+    minimo: int | None = None
+    maximo: int | None = None
+    posiciones: tuple = ()
+    sin_repetir: bool = False
+
+    def conflicto(self):
+        inferior = max(1, self.minimo or 0, *(p for p, _ in self.posiciones))
+        superior = min(500, self.maximo if self.maximo is not None else 500)
+        if self.total is not None:
+            inferior = max(inferior, self.total)
+            superior = min(superior, self.total)
+        if inferior > superior or any(p < 1 for p, _ in self.posiciones):
+            return True
+        por_posicion = {}
+        for p, palabra in self.posiciones:
+            clave_palabra = palabra.casefold()
+            if p in por_posicion and por_posicion[p] != clave_palabra:
+                return True
+            por_posicion[p] = clave_palabra
+            if self.prohibidas and _errores_lipograma(palabra, self.prohibidas):
+                return True
+        return self.sin_repetir and len(set(por_posicion.values())) != len(por_posicion)
 
     def errores(self, texto):
         errores = _errores_lipograma(texto, self.prohibidas) if self.prohibidas else []
-        if self.total is not None and len(palabras(texto)) != self.total:
-            errores.append(f"se obtuvieron {len(palabras(texto))} palabras; se requieren {self.total}")
-        if not texto.strip():
-            errores.append("el texto está vacío")
+        tokens = [p.casefold() for p in palabras(texto)]
+        n = len(tokens)
+        if self.total is not None and n != self.total:
+            errores.append(f"se obtuvieron {n} palabras; se requieren {self.total}")
+        if self.minimo is not None and n < self.minimo:
+            errores.append(f"se requieren al menos {self.minimo} palabras; se obtuvieron {n}")
+        if self.maximo is not None and n > self.maximo:
+            errores.append(f"se permiten como máximo {self.maximo} palabras; se obtuvieron {n}")
+        for posicion, palabra in self.posiciones:
+            if not 1 <= posicion <= n or tokens[posicion - 1] != palabra.casefold():
+                errores.append(f"la palabra en posición {posicion} debe ser {palabra}")
+        if self.sin_repetir and len(set(tokens)) != n:
+            errores.append("hay palabras repetidas")
+        if any(unicodedata.category(c) == "Cf" for c in texto):
+            errores.append("contiene caracteres invisibles")
+        if not any(c.isalpha() for c in normal(texto)):
+            errores.append("el texto está vacío o no contiene palabras")
         return errores
 
 def restriccion_creativa(texto):
     texto = normal(texto.strip().lstrip("¿"))
-    if not (_CREAR.match(texto) and _CLASE.search(texto)):
+    if not (_CREAR.match(texto) and _CLASE.search(texto)) or _FUENTES_SOBRE.match(texto):
         return None
     prohibidas = tuple(dict.fromkeys(m[1].casefold() for m in _PROHIBIDA.finditer(texto)))
-    m = _EXACTAS.search(texto)
-    total = int(m[1] or m[2]) if m else None
-    if total is not None and not 1 <= total <= 500:
+    minimos, maximos = [], []
+    # First consume ranges/bounds, so "menos de cinco" isn't also parsed
+    # as an exact "de cinco" restriction.
+    rangos = list(_RANGO.finditer(texto))
+    limites = list(_LIMITES.finditer(texto))
+    ocupados = [m.span() for m in (*rangos, *limites)]
+    exactos = [_numero(m[1] or m[2]) for m in _EXACTAS.finditer(texto)
+               if not any(m.start() < fin and inicio < m.end() for inicio, fin in ocupados)]
+    total = exactos[0] if exactos else None
+    minimos.extend(exactos[1:])
+    maximos.extend(exactos[1:])
+    for rango in rangos:
+        minimos.append(_numero(rango[1]))
+        maximos.append(_numero(rango[2]))
+    for limite in limites:
+        tipo, n = limite[1].casefold(), _numero(limite[2])
+        if tipo == "al menos":
+            minimos.append(n)
+        else:
+            maximos.append(n - 1 if tipo == "menos de" else n)
+    minimo, maximo = max(minimos, default=None), min(maximos, default=None)
+    posiciones = tuple((_ordinal(p[1]), p[2]) for p in _POSICIONES.finditer(texto))
+    posiciones += tuple((int(p[1]), p[2]) for p in _POSICIONES_NUM.finditer(texto))
+    sin_repetir = bool(_SIN_REPETIR.search(texto))
+    if not (prohibidas or total is not None or minimo is not None or maximo is not None or posiciones or sin_repetir):
         return None
-    return Restriccion(prohibidas, total) if prohibidas or total is not None else None
+    return Restriccion(prohibidas, total, minimo, maximo, posiciones, sin_repetir)
+
+def generar_texto_verificado(regla, generar, *, max_intentos=3):
+    """Bounded feedback loop. The callback receives only the last failed draft
+    and concrete diagnostics; no tools or side effects are executed here."""
+    if regla.conflicto():
+        return None, ("restricciones incompatibles o fuera del límite",)
+    candidato, errores = "", ()
+    for _ in range(min(3, max(0, max_intentos))):
+        mensaje = generar(candidato, errores)
+        candidato = mensaje.content or ""
+        errores = tuple(regla.errores(candidato))
+        if not errores:
+            return mensaje, ()
+    return None, errores
+
 
 def ejercicio_textual(texto):
     texto = normal(texto.strip().lstrip("¿"))
@@ -122,6 +230,13 @@ def requiere_busqueda_directa(texto):
     t = re.sub(r"^(?:aura[, :]+|por favor[, :]+)+", "", t)
     if re.search(r"\b(?:busca|buscar|investiga|consulta|navega)\b.{0,100}\b(?:internet|web|en linea|fuentes externas)\b", t):
         return True
+    # Duration/historical meaning is not a live weather/news query. Explicit
+    # online requests above still take precedence.
+    if re.match(
+        r"(?:(?:dime|dame|explica|quiero saber)\s+)?(?:el |la |las )?"
+        r"(?:tiempo|clima|noticias)\s+(?:que (?:tarda|tardo|demora|lleva)|"
+        r"(?:en|de) (?:la epoca|la antiguedad|la edad|el siglo)|como concepto)\b", t):
+        return False
     return bool(re.match(
         r"(?:(?:dime|dame|muestrame|quiero(?: saber)?|cuales son|que hay de|que paso en|busca|buscar)\s+)?"
         r"(?:(?:las |los |el |la )?(?:ultimas? noticias|noticias(?: recientes)?|pronostico|clima|tiempo|trafico|cotizacion|precio actual|resultados recientes)"

@@ -25,6 +25,14 @@ class ConteoLetras(unittest.TestCase):
         self.assertTrue(respuesta.endswith("Total: 5."))
         self.assertIsNone(responder_conteo_letras(pregunta + " Después escribe otra frase."))
 
+    def test_frase_literal(self):
+        respuesta = responder_conteo_letras('¿Cuántas r hay en la frase "Río rojo"?')
+        self.assertIn("Posiciones de r: 1, 4.", respuesta)
+        self.assertTrue(respuesta.endswith("Total: 2."))
+        self.assertIn("solo letras", respuesta)
+        self.assertEqual(responder_conteo_letras('¿Cuántas veces aparece la letra erre en la frase "Río rojo"?'), respuesta)
+        self.assertIsNone(responder_conteo_letras('¿Cuántas r hay en la frase "Río rojo"? Después tradúcela.'))
+
     def test_no_intercepta_otras_consultas(self):
         for pregunta in ["Cuántas tareas hay en proyecto", "Cuántas r hay en strawberry y en raspberry", "Cuántas 3 hay en 333", "Cuenta las letras de esta frase"]:
             self.assertIsNone(responder_conteo_letras(pregunta))
