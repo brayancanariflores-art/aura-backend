@@ -1,7 +1,7 @@
 """Fechas de calendario para el chat, independientes del idioma del servidor."""
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -49,9 +49,47 @@ def contexto_fecha(ahora):
             "escríbelo en cifras. Aplica este formato también a los feriados. ")
 
 
+_MES = "|".join(MESES)
+_FECHA_H = rf"(\d{{1,2}}) de ({_MES})"
+_TIPO = r"(no bisiesto|bisiesto|comun|normal)"
+_VERBO = r"(?:cae|es|fuera|cayera) (?:en )?"
+_PREGUNTA_H = rf"[, ]+(?:en )?que dia(?: de la semana)? (?:caera|cae|sera|seria) (?:el )?{_FECHA_H}(?: de ese mismo ano| del mismo ano| de ese ano)?[? ]*"
+_HIPOTETICAS = (
+    (re.compile(rf"si (?:el )?{_FECHA_H} (?:de|en) un ano {_TIPO} {_VERBO}({DIA_SEMANA})" + _PREGUNTA_H), (0,1,2,3,4,5)),
+    (re.compile(rf"en un ano {_TIPO}[, ]+si (?:el )?{_FECHA_H} {_VERBO}({DIA_SEMANA})" + _PREGUNTA_H), (1,2,0,3,4,5)),
+    (re.compile(rf"si (?:el )?{_FECHA_H} {_VERBO}({DIA_SEMANA}) (?:de|en) un ano {_TIPO}" + _PREGUNTA_H), (0,1,3,2,4,5)),
+)
+
+def calendario_hipotetico(consulta):
+    consulta = re.sub(r"[,¿?]", " ", consulta.casefold())
+    consulta = " ".join(consulta.translate(str.maketrans("áéíóúñ", "aeioun")).split())
+    for patron, orden in _HIPOTETICAS:
+        m = patron.fullmatch(consulta)
+        if m:
+            d1, mes1, tipo, dia, d2, mes2 = (m.groups()[i] for i in orden)
+            break
+    else:
+        return None
+    # Representative year only supplies month lengths, not the weekday.
+    ano = 2000 if tipo == "bisiesto" else 2001
+    try:
+        inicio = date(ano, MESES.index(mes1) + 1, int(d1))
+        fin = date(ano, MESES.index(mes2) + 1, int(d2))
+    except ValueError:
+        return "Una de las fechas no existe en el tipo de año indicado."
+    diferencia = (fin - inicio).days
+    dias_normalizados = ("lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo")
+    resultado = DIAS[(dias_normalizados.index(dia) + diferencia) % 7]
+    return (f"El {int(d2)} de {mes2} cae en {resultado}. "
+            f"La diferencia entre las fechas es de {diferencia} días "
+            f"(desplazamiento de {diferencia % 7} días módulo 7).")
+
 def respuesta_calendario(normal, ahora):
     """Recibe la pregunta normalizada y solo resuelve consultas completas de calendario."""
     consulta = SALUDO.sub("", normal).removesuffix(" por favor")
+    hipotetica = calendario_hipotetico(consulta)
+    if hipotetica is not None:
+        return hipotetica
     principio = re.match(rf"^({MOMENTO}) ", consulta)
     final = re.search(rf" ({MOMENTO})$", consulta)
     if principio and final:
@@ -76,3 +114,4 @@ def respuesta_calendario(normal, ahora):
         prefijo = "Sí, " if confirma[1] == dia else "No, "
     zona = " (UTC)" if str(ahora.tzinfo) == "UTC" else ""
     return f"{prefijo}{inicio if prefijo else inicio.capitalize()} {fecha_larga(fecha)}{zona}."
+
