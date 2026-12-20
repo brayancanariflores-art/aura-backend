@@ -4109,12 +4109,13 @@ def capacidades_evolucion(_auth=Depends(autorizar)):
             'auto_despliegue': False, 'auto_modificacion_de_codigo': False}
 
 class RespuestaModeloIncompleta(ValueError):
-    def __init__(self, mensaje, *, recuperable=True):
+    def __init__(self, mensaje, *, recuperable=True, sin_llamada=False):
         super().__init__(mensaje)
         self.recuperable = recuperable
+        self.sin_llamada = sin_llamada
 
 
-def mensaje_de_chat_completo(completion, *, permite_herramientas=False):
+def mensaje_de_chat_completo(completion, *, permite_herramientas=False, seleccion=None):
     opcion = next(iter(completion.choices), None)
     motivo = getattr(opcion, "finish_reason", None)
     mensaje = getattr(opcion, "message", None)
@@ -4124,14 +4125,25 @@ def mensaje_de_chat_completo(completion, *, permite_herramientas=False):
                                        recuperable=False)
     if permite_herramientas and motivo == "tool_calls" and llamadas:
         return mensaje
+    if (not llamadas and motivo in ("stop", "tool_calls")
+            and isinstance(seleccion, dict) and seleccion.get("type") == "function"
+            and seleccion.get("function", {}).get("name") in ("resolver_logica", "resolver_calculo")):
+        raise RespuestaModeloIncompleta("Falta la propuesta para el verificador local.", sin_llamada=True)
     contenido = getattr(mensaje, "content", None)
     if motivo == "stop" and not llamadas and isinstance(contenido, str) and contenido.strip():
         return mensaje
     raise RespuestaModeloIncompleta("El modelo no completó la respuesta.")
 
 
-def recuperar_modelo_incompleto(opciones, *, diagnostico=None):
+def recuperar_modelo_incompleto(opciones, *, diagnostico=None, sin_llamada=False):
     """Único reintento no progresivo; mantiene herramientas y alcance original."""
+    if sin_llamada:
+        from ciclo_herramientas import pedir_argumentos_locales
+        try:
+            return pedir_argumentos_locales(opciones, ai_client.chat.completions.create,
+                                             mensaje_de_chat_completo)
+        except (RespuestaModeloIncompleta, APIConnectionError, APIStatusError):
+            return SimpleNamespace(tool_calls=None, content=None)
     instrucciones = ("La respuesta anterior no terminó. Emite únicamente la llamada "
                      "a la herramienta solicitada, con argumentos completos y sin texto adicional.")
     if diagnostico is not None:
@@ -4197,12 +4209,13 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta, *, retener_borrador=
                         if not retener_borrador:
                             yield linea({"delta": evento.delta})
                 mensaje = mensaje_de_chat_completo(
-                    flujo.get_final_completion(), permite_herramientas=bool(opciones.get("tools")))
+                    flujo.get_final_completion(), permite_herramientas=bool(opciones.get("tools")),
+                    seleccion=opciones.get("tool_choice") if retener_borrador else None)
         except RespuestaModeloIncompleta as exc:
             if not retener_borrador or not exc.recuperable:
                 raise
             revision_disponible = False
-            mensaje = recuperar_modelo_incompleto(opciones)
+            mensaje = recuperar_modelo_incompleto(opciones, sin_llamada=exc.sin_llamada)
         registrar_latencia_chat("modelo_stream", inicio_modelo)
         inicio_finalizar = monotonic()
         revisar = (lambda diagnostico: recuperar_modelo_incompleto(opciones, diagnostico=diagnostico)
@@ -4950,10 +4963,10 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
 
         opciones = dict(model=MODEL, messages=messages)
         if logica_local:
-            opciones.update(tools=[HERRAMIENTA_LOGICA],
+            opciones.update(tools=[HERRAMIENTA_LOGICA], parallel_tool_calls=False,
                             tool_choice={"type": "function", "function": {"name": "resolver_logica"}})
         elif calculo_local:
-            opciones.update(tools=[HERRAMIENTA_CALCULO],
+            opciones.update(tools=[HERRAMIENTA_CALCULO], parallel_tool_calls=False,
                             tool_choice={"type":"function","function":{"name":"resolver_calculo"}})
         elif permite_busqueda:
             opciones.update(tools=TOOLS, tool_choice="auto")
@@ -4969,12 +4982,13 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         inicio_finalizar = monotonic()
         revision_disponible = logica_local or calculo_local
         try:
-            mensaje = mensaje_de_chat_completo(response, permite_herramientas=bool(opciones.get("tools")))
+            mensaje = mensaje_de_chat_completo(response, permite_herramientas=bool(opciones.get("tools")),
+                                               seleccion=opciones.get("tool_choice") if revision_disponible else None)
         except RespuestaModeloIncompleta as exc:
             if not revision_disponible or not exc.recuperable:
                 raise
             revision_disponible = False
-            mensaje = recuperar_modelo_incompleto(opciones)
+            mensaje = recuperar_modelo_incompleto(opciones, sin_llamada=exc.sin_llamada)
         revisar = (lambda diagnostico: recuperar_modelo_incompleto(opciones, diagnostico=diagnostico)
                    ) if revision_disponible else None
         resultado = finalizar_turno(mensaje, revisar=revisar)

@@ -265,11 +265,92 @@ def reparar_fragmento(pedido, cliente, modelo):
     return None
 
 
+def _comparacion_de_comentario(texto):
+    """Solo relaciones numéricas explícitas y sin depender de líneas previas."""
+    texto = re.sub(r"^(?:c[áa]lculo|comparaci[oó]n|l[íi]mite)\s*:\s*", "",
+                   texto.strip(), flags=re.I).removesuffix(".")
+    if len(texto) > 160:
+        return ""
+    # Convertir una relación verbal completa. No convertir condicionales,
+    # negaciones, prefijos de una frase ni magnitudes con unidades diferentes.
+    par = re.fullmatch(
+        r"([0-9()+* \t-]+?)\s+(supera(?:r[ií]a)?|excede(?:r[ií]a)?|es mayor que|"
+        r"es menor que|es igual a|iguala)\s+([0-9()+* \t-]+?)(?:\s+(?:segundos?|minutos?|unidades?))?",
+        texto, re.I)
+    if par:
+        relacion = par[2].casefold()
+        signo = "=" if relacion in ("es igual a", "iguala") else "<" if relacion == "es menor que" else ">"
+        return par[1] + signo + par[3]
+    return texto
+
+
+def _revisar_ejemplos(fuente, resultado):
+    """Contrasta relaciones entre enteros sin cargar ni ejecutar el módulo.
+
+    Solo inspecciona comparaciones completas en un comentario o assert.
+    No deduce que una rama sea alcanzable ni que una función sea correcta.
+    """
+    import io
+    import tokenize
+    from calculo_chat import calcular
+
+    evidencia = resultado["verificacion_codigo"]
+    if evidencia["estado"] != "compila":
+        return
+    revisadas = 0
+    falsas = []
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(fuente).readline):
+            if token.type == tokenize.COMMENT:
+                texto = _comparacion_de_comentario(token.string[1:])
+            elif token.type == tokenize.NAME and token.string == "assert":
+                texto = token.line[token.end[1]:].partition("#")[0].strip()
+            else:
+                continue
+            if len(texto) > 160 or "**" in texto:
+                continue
+            # No admitir nombres, llamadas, decimales ni división. Los
+            # literales con operadores enteros mantienen semántica exacta.
+            par = re.fullmatch(r"([0-9()+* \t-]+)(==|!=|>=|<=|>|<|=|≥|≤)([0-9()+* \t-]+)", texto)
+            if not par:
+                continue
+            try:
+                a, b = (calcular(par[i].strip()) for i in (1, 3))
+            except ValueError:
+                continue
+            revisadas += 1
+            if not {"=": a == b, "==": a == b, "!=": a != b, ">=": a >= b,
+                    "≥": a >= b, "<=": a <= b, "≤": a <= b, ">": a > b, "<": a < b}[par[2]]:
+                relacion = "=" if a == b else ("<" if a < b else ">")
+                falsas.append((token.start[0], f"{a} {relacion} {b}"))
+            if revisadas >= 16:
+                break
+    except (tokenize.TokenError, SyntaxError, ValueError, RecursionError):
+        # El chequeo auxiliar jamás sustituye al diagnóstico de compilación.
+        return
+    if revisadas:
+        evidencia["comparaciones_enteras"] = {
+            "revisadas": revisadas, "lineas_falsas": [linea for linea, _ in falsas]}
+    if falsas:
+        detalles = ", ".join(f"línea {linea} (`{real}`)" for linea, real in falsas[:3])
+        resultado["respuesta"] += ("\n\nHay comparaciones falsas en el ejemplo. "
+                                   f"Al calcularlas se obtiene {detalles}.")
+
+
 def generar_python_verificado(cliente, modelo, mensajes):
     instrucciones = {
         "role": "system",
         "content": ("Entrega un objeto JSON con el campo codigo, un único módulo Python completo. "
                     "Incluye en el módulo los ejemplos o pruebas solicitados. "
+                    "Conserva cada requisito en todos los casos. Comprueba la coherencia de las ramas "
+                    "por debajo del límite, en la igualdad exacta y al sobrepasarlo, si hay límites. "
+                    "Revisa qué devuelve la función si aún quedan entradas después de llegar al límite. "
+                    "Da los resultados previstos como aserciones dentro de una función de prueba "
+                    "sin invocarla, salvo que el usuario pida otro formato. No dupliques esas salidas "
+                    "en prosa. Si se piden comentarios, identifica las predicciones como no ejecutadas. "
+                    "Cuando expliques un límite numérico entero incluye una línea '# Cálculo: ' "
+                    "con una comparación verdadera entre expresiones numéricas explícitas usando "
+                    "solo enteros, +, -, *, paréntesis y un comparador, sin unidades en esa línea. "
                     "El servidor informa el resultado de compilación. No declares ejecuciones.")
     }
     respuesta = cliente.chat.completions.create(
@@ -287,6 +368,7 @@ def generar_python_verificado(cliente, modelo, mensajes):
     solicita_reparacion = re.search(r"\by (?:rep[aá]ra|corr[ií]ge)(?:lo|la)? (?:si falla|si hay errores)[.!]?\s*\Z", pedido, re.I)
     if solicita_reparacion and resultado["verificacion_codigo"].get("estado") == "error_sintaxis":
         fuente, resultado = reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado)
+    _revisar_ejemplos(fuente, resultado)
     return adjuntar_modulo(fuente, resultado)
 
 
