@@ -443,6 +443,42 @@ class ChatPrivado(unittest.TestCase):
             self.assertNotIn("tools", modelo.call_args.kwargs)
             web.assert_not_called()
 
+    def test_descripcion_de_codigo_no_autoriza_acciones_ni_lecturas_de_proyecto(self):
+        # El prefijo "Puedes crear" y una descripción citada antes llegaban
+        # a registrar_tarea_natural_verificada y escribían una tarea.
+        pedido = ('Puedes crear un script Python que registre una tarea en Proyecto Centinela: '
+                  '"Ordenar fichas ficticias"')
+        fuente = 'raise RuntimeError("El módulo no se ejecuta")'
+        antes = self.aura.listar_tareas('Proyecto Centinela', None)
+        for estricto in (False, True):
+            texto = pedido + (' Solo código, sin explicaciones.' if estricto else '')
+            contenido = fuente if estricto else json.dumps({"codigo": fuente})
+            mensaje = SimpleNamespace(content=contenido, refusal=None, tool_calls=[])
+            cierre = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason="stop")])
+            with self.subTest(estricto=estricto), \
+                 patch.object(self.aura.ai_client.chat.completions, 'create', return_value=cierre) as modelo, \
+                 patch.object(self.aura, 'guardar_tarea') as escritura, \
+                 patch.object(self.aura, 'listar_tareas') as lectura, \
+                 patch.object(self.aura, 'buscar_recuerdos') as memoria, \
+                 patch.object(self.aura, 'guardar_memorias_automaticas') as memoria_auto, \
+                 patch.object(self.aura, 'web_search') as web:
+                r = self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'progresivo': not estricto})
+                r.raise_for_status()
+                resultado = r.json()
+                self.assertIn(fuente, resultado['respuesta'])
+                if estricto:
+                    self.assertEqual(resultado['respuesta'], fuente)
+                    self.assertNotIn('verificacion_codigo', resultado)
+                else:
+                    self.assertEqual(resultado['verificacion_codigo']['estado'], 'compila')
+                    self.assertFalse(resultado['verificacion_codigo']['ejecutado'])
+                modelo.assert_called_once()
+                self.assertNotIn('tools', modelo.call_args.kwargs)
+                self.assertEqual([m['content'] for m in modelo.call_args.kwargs['messages'] if m['role'] == 'user'], [texto])
+                for operacion in (escritura, lectura, memoria, memoria_auto, web):
+                    operacion.assert_not_called()
+        self.assertEqual(self.aura.listar_tareas('Proyecto Centinela', None), antes)
+
     def test_segunda_ronda_solicitada_con_diagnostico_del_compilador(self):
         def respuesta(codigo):
             mensaje = SimpleNamespace(refusal=None, content=json.dumps({'codigo': codigo}))

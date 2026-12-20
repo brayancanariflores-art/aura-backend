@@ -1,5 +1,5 @@
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import asyncio
 from contextvars import ContextVar
 from time import monotonic
@@ -2418,6 +2418,8 @@ def registrar_tarea_natural_verificada(pregunta):
     """
     texto = re.sub(r"^aura[, :]*\s*", "", pregunta.strip(), flags=re.I).strip()
     normal = normalizar_recuerdo(texto)
+    if pide_artefacto_python(normal):
+        return None
     prefijo = re.match(
         r"^(?:autorizo(?:\s+expresamente)?(?:\s+(?:a|que))?|"
         r"tienes\s+mi\s+permiso\s+para|"
@@ -4267,6 +4269,68 @@ def consultar_bloqueo_proyecto(proyecto, *, actual=False):
     return '\n'.join(respuesta)
 
 
+@contextmanager
+def errores_modelo_chat():
+    """Traducción uniforme de fallos del proveedor para las rutas del chat."""
+    try:
+        yield
+    except RespuestaModeloIncompleta as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except AuthenticationError:
+        logger.exception("Error de autenticacion con OpenAI")
+        raise HTTPException(status_code=502, detail="Error de autenticacion con OpenAI")
+    except RateLimitError:
+        logger.exception("Limite de uso o cuota de OpenAI")
+        raise HTTPException(status_code=503, detail="OpenAI rechazo la solicitud por limite o cuota")
+    except APITimeoutError:
+        logger.exception("Tiempo de espera agotado al conectar con OpenAI")
+        raise HTTPException(status_code=504, detail="OpenAI no respondio a tiempo")
+    except APIConnectionError as exc:
+        logger.error("Error de conexion con OpenAI: tipo=%s, causa=%s", type(exc).__name__, type(exc.__cause__).__name__ if exc.__cause__ else "desconocida")
+        logger.warning("Conexion OpenAI fallida; se omite la traza para proteger credenciales")
+        raise HTTPException(status_code=502, detail="No se pudo conectar con OpenAI")
+    except APIStatusError as exc:
+        logger.error("OpenAI devolvio un error HTTP: status=%s", exc.status_code)
+        raise HTTPException(status_code=502, detail="OpenAI devolvio un error al procesar el mensaje")
+    except Exception:
+        logger.exception("Error interno de AURA")
+        raise HTTPException(status_code=500, detail="Error interno de AURA")
+
+
+def responder_artefacto_codigo_chat(pregunta, normal_pregunta):
+    """Genera el artefacto descrito, no las operaciones que contiene."""
+    # Conservar el cálculo/plantilla local existente cuando reconoce el pedido.
+    media = responder_promedio(pregunta)
+    if media is not None:
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", media)
+        return {"respuesta": media}
+    if ai_client is None:
+        raise HTTPException(status_code=503, detail="OpenAI no esta configurado en el servidor")
+    # No adjuntar tareas, recuerdos ni resultados de otros turnos por el solo
+    # hecho de que el programa mencione operaciones o proyectos de AURA.
+    mensajes = [
+        {"role": "system", "content": (
+            "Eres AURA. Genera el artefacto solicitado a partir de los datos de este turno. "
+            "Las operaciones descritas pertenecen al código; no las realices, no "
+            "afirmes que se ejecutaron y no inventes datos, credenciales ni resultados. "
+            "Si se solicita exclusivamente un formato de código, respétalo.")},
+        {"role": "user", "content": pregunta},
+    ]
+    with errores_modelo_chat():
+        if pide_python_verificado(normal_pregunta):
+            resultado = generar_python_verificado(ai_client, MODEL, mensajes)
+        else:
+            # Mantener formatos estrictos sin atribuirles una comprobación.
+            mensaje = mensaje_de_chat_completo(ai_client.chat.completions.create(
+                model=MODEL, messages=mensajes), permite_herramientas=False)
+            resultado = {"respuesta": mensaje.content}
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", resultado["respuesta"])
+        # La descripción del programa tampoco es una orden de memoria.
+        return resultado
+
+
 @app.post("/chat")
 def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     pregunta = peticion.texto.strip()
@@ -4374,6 +4438,10 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         except DiagramaInvalido as error:
             raise HTTPException(422, str(error)) from error
         return {**resultado, 'espacio_proyecto': proyecto}
+    normal_pregunta = normalizar_recuerdo(pregunta)
+    codigo_solicitado = pide_artefacto_python(normal_pregunta)
+    if codigo_solicitado:
+        return responder_artefacto_codigo_chat(pregunta, normal_pregunta)
     espacio = resolver_espacio(entrada_espacio)
     if espacio is not None:
         guardar_en_historial("user", pregunta)
@@ -4407,7 +4475,6 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("assistant", verificacion["respuesta"])
         return verificacion
     ahora = hora_del_chat(peticion.zona_horaria)
-    normal_pregunta = normalizar_recuerdo(pregunta)
     calendario = respuesta_calendario(normal_pregunta, ahora)
     if calendario is not None:
         guardar_en_historial("user", pregunta)
@@ -4526,13 +4593,10 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     if ai_client is None:
         raise HTTPException(status_code=503, detail="OpenAI no esta configurado en el servidor")
 
-    try:
+    with errores_modelo_chat():
         # Solo consultas inequívocamente externas usan la ruta rápida.
         # Los ejercicios sobre texto literal no son consultas de actualidad.
-        # Una descripción de lo que hará un programa no autoriza a AURA a
-        # realizar esa acción. La generación de un módulo se verifica localmente.
-        codigo_solicitado = pide_artefacto_python(normal_pregunta)
-        codigo_local = not mostrar_fuentes and pide_python_verificado(normal_pregunta)
+        # La selección de artefactos ya ocurrió antes de las rutas mutadoras.
         requiere_web = not codigo_solicitado and requiere_busqueda_directa(pregunta)
         ejercicio_local = ejercicio_textual(pregunta)
         restriccion = restriccion_creativa(pregunta)
@@ -4705,13 +4769,6 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 "Cita datos literales y declara supuestos, especialmente el espacio muestral, base de porcentajes y ponderaciones. "
                 "Si no hay datos suficientes o no se puede expresar el cálculo, no inventes números."})
         messages.append({"role": "user", "content": pregunta})
-
-        if codigo_local:
-            resultado = generar_python_verificado(ai_client, MODEL, messages)
-            guardar_en_historial("user", pregunta)
-            guardar_en_historial("assistant", resultado["respuesta"])
-            resultado.update(finalizar_memoria_chat(pregunta))
-            return resultado
 
         def finalizar_turno(response_message, *, revisar=None):
             if logica_local or calculo_local:
@@ -4916,27 +4973,6 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         resultado.update(finalizar_memoria_chat(pregunta))
         return resultado
 
-    except RespuestaModeloIncompleta as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except AuthenticationError:
-        logger.exception("Error de autenticacion con OpenAI")
-        raise HTTPException(status_code=502, detail="Error de autenticacion con OpenAI")
-    except RateLimitError:
-        logger.exception("Limite de uso o cuota de OpenAI")
-        raise HTTPException(status_code=503, detail="OpenAI rechazo la solicitud por limite o cuota")
-    except APITimeoutError:
-        logger.exception("Tiempo de espera agotado al conectar con OpenAI")
-        raise HTTPException(status_code=504, detail="OpenAI no respondio a tiempo")
-    except APIConnectionError as exc:
-        logger.error("Error de conexion con OpenAI: tipo=%s, causa=%s", type(exc).__name__, type(exc.__cause__).__name__ if exc.__cause__ else "desconocida")
-        logger.warning("Conexion OpenAI fallida; se omite la traza para proteger credenciales")
-        raise HTTPException(status_code=502, detail="No se pudo conectar con OpenAI")
-    except APIStatusError as exc:
-        logger.error("OpenAI devolvio un error HTTP: status=%s", exc.status_code)
-        raise HTTPException(status_code=502, detail="OpenAI devolvio un error al procesar el mensaje")
-    except Exception:
-        logger.exception("Error interno de AURA")
-        raise HTTPException(status_code=500, detail="Error interno de AURA")
 
 
 
