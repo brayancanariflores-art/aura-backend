@@ -118,14 +118,55 @@ def recuperar_dos_puntos(fuente, original):
     return fuente, original
 
 
-def pide_python_verificado(texto):
-    inicio = r"^(?:aura )?(?:por favor )?(?:(?:puedes|podrias) )?"
-    generar = r"(?:escribe|escribeme|escribir|generar?|crear?|implementar?|programar?|desarrollar?)\b"
-    pruebas = (r"\b(?:comprueba(?:lo|la)?|verifica(?:lo|la)?|valida(?:lo|la)?|"
-               r"prueba(?:lo|la)?|pruebas|tests)\b")
-    return bool(re.match(inicio + generar, texto) and re.search(r"\bpython\b", texto)
-                and re.search(pruebas, texto))
+def pide_artefacto_python(texto):
+    """Identifica la creación explícita de un módulo, no un tema sobre Python."""
+    inicio = r"^(?:aura )?(?:por favor )?(?:(?:me )?(?:puedes|podrias) |quiero que )?"
+    generar = r"(?:escribe|escribeme|escribir|generar?|crear?|implementar?|programar?|desarrollar?|haz|hacer|dame)\b"
+    pedido = re.match(inicio + generar, texto)
+    idioma = re.search(r"\bpython(?:3)?\b", texto)
+    if not pedido or not idioma:
+        return False
+    if re.search(r"\b(?:javascript|typescript|java|rust|ruby|php|golang|csharp|"
+                 r"varios archivos|multiples archivos|varios modulos|proyecto completo)\b", texto[:idioma.start()]):
+        return False
+    resto = texto[pedido.end():].strip()
+    artefacto = re.match(
+        r"(?:(?:un|una|el|la|mi) )?(?:(?:nuevo|nueva|pequeno|pequena|simple) )?"
+        r"(?:codigo|script|modulo|programa|funcion|clase|fragmento|algoritmo|ejemplo de codigo)\b", resto)
+    directamente = re.match(r"en python(?:3)?\b", resto)
+    # Si el nombre del artefacto no aparece, "programa/implementa ... en
+    # Python" sigue siendo una petición explícita de implementación.
+    implementacion = (re.match(r"(?:programar?|implementar?|desarrollar?)", pedido.group().split()[-1])
+                      and re.search(r"\ben python(?:3)?\b", resto))
+    return bool(artefacto or directamente or implementacion)
 
+
+def pide_python_verificado(texto):
+    # Solo una petición de módulo ordinaria adopta el contrato JSON de
+    # compilación. Las salidas estrictas no se reformatean; aun en ese caso
+    # la selección de herramientas conserva la naturaleza de la petición.
+    return pide_artefacto_python(texto) and not re.search(
+        r"\b(?:solo|solamente|unicamente|exclusivamente) (?:el )?(?:codigo|json|texto)\b"
+        r"|\b(?:sin explicaciones|sin markdown|no (?:compruebes|verifiques|valides))\b", texto)
+
+
+def codigo_de_respuesta(respuesta):
+    """Decodifica una única propuesta completa; descarta duplicados y rechazo."""
+    # El proceso hijo con -I -S solo compila y no importa módulos de AURA.
+    from evidencia_literal import objeto_sin_duplicados
+    opcion = next(iter(getattr(respuesta, "choices", None) or []), None)
+    mensaje = getattr(opcion, "message", None)
+    if getattr(opcion, "finish_reason", None) != "stop" or getattr(mensaje, "refusal", None):
+        return None
+    cuerpo = getattr(mensaje, "content", None)
+    if not isinstance(cuerpo, str) or len(cuerpo) > 512000:
+        return None
+    try:
+        objeto = json.loads(cuerpo, object_pairs_hook=objeto_sin_duplicados)
+    except (ValueError, RecursionError):
+        return None
+    codigo = objeto.get("codigo") if isinstance(objeto, dict) else None
+    return codigo if isinstance(codigo, str) and codigo.strip() and len(codigo) <= 64000 else None
 
 
 def reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado):
@@ -149,13 +190,9 @@ def reparar_con_modelo(cliente, modelo, mensajes, fuente, resultado):
                 {"role": "user", "content": json.dumps(
                     {"codigo": fuente, "diagnostico": diagnostico}, ensure_ascii=False)}],
             response_format={"type": "json_object"})
-        opcion = revision.choices[0] if revision.choices else None
-        if not opcion or opcion.finish_reason != "stop" or opcion.message.refusal:
-            return conservar("La reparación no produjo una propuesta completa.")
-        objeto = json.loads(opcion.message.content or "")
-        candidata = objeto.get("codigo") if isinstance(objeto, dict) else None
-        if not isinstance(candidata, str) or not candidata.strip() or len(candidata) > 64000:
-            return conservar("La propuesta no contiene un módulo válido para comprobar.")
+        candidata = codigo_de_respuesta(revision)
+        if candidata is None:
+            return conservar("La reparación no contiene un módulo completo y válido para comprobar.")
         if candidata == fuente:
             return conservar("La propuesta repite el código original.", "sin_cambios")
         verificada = comprobar_compilacion(candidata)
@@ -197,16 +234,8 @@ def generar_python_verificado(cliente, modelo, mensajes):
     }
     respuesta = cliente.chat.completions.create(
         model=modelo, messages=[instrucciones, *mensajes], response_format={"type": "json_object"})
-    opcion = respuesta.choices[0] if respuesta.choices else None
-    fuente = None
-    if opcion and opcion.finish_reason == "stop" and not opcion.message.refusal:
-        try:
-            contenido = json.loads(opcion.message.content or "")
-        except ValueError:
-            contenido = None
-        if isinstance(contenido, dict):
-            fuente = contenido.get("codigo")
-    if not isinstance(fuente, str) or not fuente.strip() or len(fuente) > 64000:
+    fuente = codigo_de_respuesta(respuesta)
+    if fuente is None:
         return {"respuesta": "No obtuve un módulo Python completo para verificar. No se ejecutaron pruebas.",
                 "verificacion_codigo": {"estado": "sin_verificar", "ejecutado": False}}
 
