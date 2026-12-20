@@ -242,6 +242,48 @@ class ChatPrivado(unittest.TestCase):
                     self.assertEqual(historial.call_count, 2)
                     memoria.assert_called_once()
 
+    def test_recupera_citas_numericas_solo_del_turno(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace as NS
+        mala = json.dumps(dict(formula="999*9", datos=["ancho=999"], supuestos=[], unidad="cm²"))
+        llamada = NS(function=NS(name="resolver_calculo", arguments=mala))
+        primero = NS(choices=[NS(finish_reason="stop", message=NS(tool_calls=[llamada], content=None))])
+        class Flujo:
+            def __iter__(self):
+                return iter(())
+            def get_final_completion(self):
+                return primero
+        area = "Determina el área de un rectángulo de 7 cm de ancho por 9 cm de alto."
+        grupo = "Determina cuántas combinaciones de 3 personas se pueden elegir entre 8."
+        for pregunta, formula, esperado in ((area, "7*9", "63"), (grupo, "comb(8,3)", "56"),
+                                            (area, "999*9", None), (area, "", None)):
+            texto = json.dumps(dict(formula=formula, unidad="cm²" if pregunta == area else "", supuestos=[]))
+            segunda = NS(choices=[NS(finish_reason="stop", message=NS(tool_calls=None, content=texto))])
+            for prog in (False, True):
+                with self.subTest(formula=formula, flujo=prog), \
+                     patch.object(self.aura, "cargar_historial_reciente", return_value=[
+                         {"role": "assistant", "content": "Otro problema con 999"}]), \
+                     patch.object(self.aura, "buscar_recuerdos") as buscar, \
+                     patch.object(self.aura, "guardar_memorias_automaticas"), \
+                     patch.object(self.aura, "guardar_en_historial") as historial, \
+                     patch.object(self.aura.ai_client.chat.completions, "stream",
+                                  return_value=nullcontext(Flujo())) as flujo, \
+                     patch.object(self.aura.ai_client.chat.completions, "create",
+                                  side_effect=[segunda] if prog else [primero, segunda]) as crear:
+                    r = self.chat.post("/chat", headers=self.headers, json={"texto": pregunta, "progresivo": prog})
+                    r.raise_for_status()
+                    self.assertEqual(crear.call_count + flujo.call_count, 2)
+                    self.assertEqual(crear.call_args.kwargs["response_format"], {"type": "json_object"})
+                    self.assertNotIn("999", str(crear.call_args_list + flujo.call_args_list + historial.call_args_list))
+                    buscar.assert_not_called()
+                    datos = json.loads(r.text.splitlines()[0]) if prog else r.json()
+                    e = datos["verificacion_calculo"]
+                    self.assertEqual(e.get("resultado_exacto"), esperado)
+                    self.assertEqual(e["estado"], "aritmetica_verificada" if esperado else "sin_verificar")
+                    if esperado:
+                        self.assertFalse(e["interpretacion_verificada"])
+                        self.assertEqual(e["revision_herramienta"]["estado"], "corregida")
+
     def test_stop_no_habilita_llamadas_externas_ni_propuestas_parciales(self):
         mensaje = SimpleNamespace(content="texto", tool_calls=[SimpleNamespace(function=None)])
         for motivo, seleccion in (("stop", "auto"), ("stop", None), ("length", {
