@@ -150,6 +150,9 @@ class CalculoChat(unittest.TestCase):
             ("Calcula el porcentaje de 37e-2 sobre 1,48.", ["37e-2", "1,48"]),
             ("Calcula el porcentaje de -83,42 sobre 166,84.", ["-83,42", "166,84"]),
             ("Calcula 1,234 de 17.", None), ("Calcula [11,13] y 17.", None),
+            ("Calcula la varianza de -7,12 y 13.", None),
+            ("Calcula la mediana de los valores 37,2e-2 y 14.", None),
+            ("Calcula la media de 7.12 y 13.", ["7.12", "13"]),
             ("Calcula 2026-12-20 y 17.", None), ("Calcula A12,75 y 17.", None),
             ("Calcula 37e99 y 17.", None),
         ):

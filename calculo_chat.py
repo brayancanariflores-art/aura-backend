@@ -303,10 +303,15 @@ def operandos_literales(pregunta):
     cifras = list(_CIFRA_CITADA.finditer(pregunta))
     if not 1 <= len(cifras) <= 12:
         return None
+    # En una enumeración una coma pegada puede separar elementos o ser
+    # decimal. No inventar esa decisión al proporcionar citas automáticas.
+    # El mecanismo normal de propuestas sigue disponible para aclararla.
+    contexto_lista = bool(_ENTORNO_LISTA.search(_normal(pregunta)))
     for m in cifras:
         token = m.group()
         if (re.fullmatch(r"[+−-]?(19|20)\d{2}", token)
                 or token.count(",") + token.count(".") > 1
+                or (contexto_lista and "," in token)
                 or re.search(r"\w$", pregunta[:m.start()]) or re.match(r"\w", pregunta[m.end():])
                 or not cita_anclada(token, pregunta)):
             return None
