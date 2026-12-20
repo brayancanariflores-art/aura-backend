@@ -5,6 +5,7 @@ import revision_chat
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from fastapi import HTTPException
 
 
 def paso(i, ref):
@@ -19,7 +20,7 @@ class Ciclo(unittest.TestCase):
         names = {'normalizar_recuerdo', '_auditar_plan_estructural', '_comparar_planes', '_revisar_ciclo_cognitivo'}
         tree.body = [f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name in names]
         self.env = dict(re=re, revision_chat=revision_chat, es_informacion_segura=bool,
-                        proyecto_validado=str, PeticionPlanAvanzado=SimpleNamespace,
+                        proyecto_validado=str, PeticionPlanAvanzado=SimpleNamespace, HTTPException=HTTPException,
                         consulta_ia_json=lambda *a: {}, normalizar_lista_texto=lambda x: [])
         exec(compile(tree, str(source), 'exec'), self.env)
         self.base = [paso(0, 'a'), paso(1, 'b')]
@@ -83,6 +84,60 @@ class Ciclo(unittest.TestCase):
         b = dict(a, criterio_verificacion='Falta definir')
         r = self.ciclo([a], [b], opciones_chat=0)
         self.assertTrue(r['revisiones'][0]['revision_adoptada'])
+
+    def test_recupera_ultimo_plan_auditado_sin_repetir_consulta(self):
+        inicial = self.base
+        revisado = [dict(paso(0, 'a'), prioridad_provisional='alta'), paso(1, 'b')]
+        for etapa in ('critica', 'revision'):
+            with self.subTest(etapa=etapa):
+                llamadas = []
+                def generar(*args, **kwargs):
+                    llamadas.append('plan')
+                    if llamadas.count('plan') == 1:
+                        return {'pasos': inicial}
+                    if llamadas.count('plan') == 2:
+                        return {'pasos': revisado}
+                    raise HTTPException(504, 'plazo ficticio')
+                def criticar(*args):
+                    llamadas.append('critica')
+                    if etapa == 'critica' and llamadas.count('critica') == 2:
+                        raise HTTPException(502, 'respuesta vacia ficticia')
+                    return {}
+                self.env.update(_generar_plan_avanzado=generar, consulta_ia_json=criticar)
+                req = SimpleNamespace(proyecto='test', objetivo='test', max_pasos=4, iteraciones=2)
+                r = self.env['_revisar_ciclo_cognitivo'](req, permitir_parcial=True)
+                self.assertEqual(r['estado'], 'revision_interrumpida')
+                self.assertFalse(r['revision_completa'])
+                self.assertEqual(r['interrupcion']['etapa'], etapa)
+                self.assertEqual(r['interrupcion']['iteracion'], 2)
+                self.assertEqual(r['plan_revisado']['pasos'], revisado)
+                self.assertTrue(r['auditoria_final']['estructura_valida'])
+                self.assertFalse(r['mejora_demostrada'])
+                self.assertEqual(r['acciones_ejecutadas'], 0)
+                self.assertFalse(r['cambios_sobre_memoria'])
+                self.assertTrue(r['autorizacion_humana_obligatoria'])
+                self.assertNotIn('ficticia', str(r))
+                self.assertEqual(llamadas, ['plan','critica','plan','critica']
+                                 + (['plan'] if etapa == 'revision' else []))
+                self.assertTrue(r['revisiones'][0]['revision_adoptada'])
+                if etapa == 'revision':
+                    self.assertFalse(r['revisiones'][1]['revision_adoptada'])
+                    self.assertEqual(r['revisiones'][1]['motivos_rechazo'], ['revision_interrumpida'])
+
+    def test_parcial_no_permite_persistir_ni_eludir_rechazo(self):
+        self.env['_generar_plan_avanzado'] = lambda *a, **k: {'pasos': self.base}
+        req = SimpleNamespace(proyecto='test', objetivo='test', max_pasos=4, iteraciones=1)
+        for permitir, codigo, detalle in (
+                (False, 504, 'plazo ficticio'),
+                (True, 422, 'proyecto inválido'),
+                (True, 502, 'La solicitud de revisión fue rechazada por el proveedor.')):
+            with self.subTest(permitir=permitir, codigo=codigo):
+                def fallo(*a):
+                    raise HTTPException(codigo, detalle)
+                self.env['consulta_ia_json'] = fallo
+                with self.assertRaises(HTTPException) as exc:
+                    self.env['_revisar_ciclo_cognitivo'](req, permitir_parcial=permitir)
+                self.assertEqual(exc.exception.status_code, codigo)
 
     def test_ambiguo(self):
         p = [paso(0,'a'), paso(1,'a')]
