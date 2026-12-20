@@ -166,6 +166,80 @@ class ChatPrivado(unittest.TestCase):
             web.assert_not_called()
             self.assertNotIn("BORRADOR NO VERIFICADO",str(historial.call_args_list))
 
+    def test_chat_revisa_herramienta_rechazada_con_un_solo_reintento(self):
+        from contextlib import nullcontext
+        pregunta = "Calcula la probabilidad de extraer una ficha azul de una bolsa con 7 azules y 9 rojas"
+        def propuesta(formula, *, fin="tool_calls", negativa=None):
+            args = {"formula": formula, "datos": ["7 azules", "9 rojas"],
+                    "supuestos": ["extracción uniforme"], "unidad": "proporción"}
+            mensaje = SimpleNamespace(content="BORRADOR SIN COMPROBAR", refusal=negativa,
+                tool_calls=[SimpleNamespace(function=SimpleNamespace(
+                    name="resolver_calculo", arguments=json.dumps(args)))])
+            return SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason=fin)])
+
+        mala, buena = propuesta("999/(7+9)"), propuesta("7/(7+9)")
+        vacia = propuesta("")
+        truncada = propuesta("7/(7+9)", fin="length")
+        rechazada = propuesta("7/(7+9)", fin="content_filter")
+        negativa = propuesta("7/(7+9)", negativa="No puedo responder")
+        for inicial, nueva, total, esperado in (
+                (mala, buena, 2, "aritmetica_verificada"),
+                (mala, mala, 2, "sin_verificar"),
+                (vacia, None, 1, "sin_verificar"),
+                (truncada, mala, 2, "sin_verificar"),
+                (rechazada, None, 1, "error"),
+                (negativa, None, 1, "error")):
+            for progresivo in (False, True):
+                class Flujo:
+                    def __iter__(self):
+                        yield SimpleNamespace(type="content.delta", delta=inicial.choices[0].message.content)
+                    def get_final_completion(self):
+                        return inicial
+                with self.subTest(inicial=inicial.choices[0].finish_reason, esperado=esperado,
+                                  progresivo=progresivo), patch.object(
+                        self.aura, "cargar_historial_reciente", return_value=[]), patch.object(
+                        self.aura, "buscar_recuerdos", return_value=""), patch.object(
+                        self.aura, "guardar_memorias_automaticas") as memoria, patch.object(
+                        self.aura, "guardar_en_historial") as historial, patch.object(
+                        self.aura, "web_search") as web, patch.object(
+                        self.aura.ai_client.chat.completions, "stream", return_value=nullcontext(Flujo())) as flujo, patch.object(
+                        self.aura.ai_client.chat.completions, "create",
+                        side_effect=[nueva] if progresivo and total == 2 else [] if progresivo
+                        else [inicial, nueva] if total == 2 else [inicial]) as crear:
+                    r = self.chat.post("/chat", headers=self.headers, json={
+                        "texto": pregunta, "progresivo": progresivo})
+                    self.assertEqual(crear.call_count + flujo.call_count, total)
+                    self.assertNotIn("BORRADOR SIN COMPROBAR", r.text)
+                    web.assert_not_called()
+                    if esperado == "error":
+                        if progresivo:
+                            self.assertIn("error", json.loads(r.text.splitlines()[-1]))
+                        else:
+                            self.assertEqual(r.status_code, 502)
+                        historial.assert_not_called()
+                        memoria.assert_not_called()
+                        continue
+                    r.raise_for_status()
+                    datos = json.loads(r.text.splitlines()[0]) if progresivo else r.json()
+                    evidencia = datos["verificacion_calculo"]
+                    self.assertEqual(evidencia["estado"], esperado)
+                    if progresivo:
+                        self.assertEqual(json.loads(r.text.splitlines()[-1]), {"fin": True})
+                    if inicial is mala:
+                        recibo = evidencia["revision_herramienta"]
+                        self.assertEqual(recibo["estado"], "corregida" if nueva is buena else "sin_verificar")
+                        self.assertIn("operando", recibo["diagnostico_inicial"])
+                        opciones = crear.call_args.kwargs
+                        self.assertIn("operando", opciones["messages"][-1]["content"])
+                        self.assertEqual(opciones["tool_choice"]["function"]["name"], "resolver_calculo")
+                        if nueva is buena:
+                            self.assertEqual(evidencia["resultado_exacto"], "7/16")
+                            self.assertFalse(evidencia["interpretacion_verificada"])
+                    else:
+                        self.assertNotIn("revision_herramienta", evidencia)
+                    self.assertEqual(historial.call_count, 2)
+                    memoria.assert_called_once()
+
     def test_chat_descarta_respuestas_truncadas(self):
         from contextlib import nullcontext
         mensaje = SimpleNamespace(content='Texto a medias', tool_calls=[])

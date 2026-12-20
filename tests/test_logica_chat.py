@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 from logica_chat import pide_logica_proposicional, resolver_logica, HERRAMIENTA_LOGICA
 from texto_chat import restriccion_creativa, ejercicio_textual
+from ciclo_herramientas import ejecutar_herramienta_local
 
 
 class LogicaChat(unittest.TestCase):
@@ -100,6 +101,7 @@ class LogicaChat(unittest.TestCase):
         web = Mock(side_effect=AssertionError("No buscar en internet"))
         historial = []
         env = dict(logica_local=True, pregunta=pregunta, resolver_logica=resolver_logica,
+                   ejecutar_herramienta_local=ejecutar_herramienta_local,
                    guardar_en_historial=lambda *a: historial.append(a),
                    guardar_memorias_automaticas=Mock(), registrar_latencia_chat=Mock(),
                    monotonic=lambda: 0, json=json, web_search=web, SimpleNamespace=NS,
@@ -151,6 +153,24 @@ class LogicaChat(unittest.TestCase):
         self.assertIn("sin_verificar", "".join(eventos))
         self.assertNotIn('"error"', "".join(eventos))
         create.assert_called_once()
+        # Una formalización rechazada por el verificador puede ser corregida
+        # con el mismo presupuesto de un único reintento por turno.
+        create.reset_mock()
+        llamada_mala = NS(function=NS(name="resolver_logica",
+            arguments=self.argumentos([("premisa no escrita", "P")])))
+        flujo.get_final_completion.return_value = NS(choices=[NS(finish_reason="tool_calls",
+            message=NS(tool_calls=[llamada_mala], content="BORRADOR SIN EVIDENCIA"))])
+        create.return_value = completado
+        eventos = list(env["generar_flujo_chat"](opciones, env["finalizar_turno"], pregunta,
+                                                 retener_borrador=True))
+        datos = json.loads(eventos[0])
+        self.assertEqual(datos["verificacion_logica"]["estado"], "multiples_soluciones")
+        self.assertEqual(datos["verificacion_logica"]["revision_herramienta"]["estado"], "corregida")
+        self.assertIn("cita", create.call_args.kwargs["messages"][-1]["content"])
+        self.assertNotIn("BORRADOR", "".join(eventos))
+        create.assert_called_once()
+        self.assertEqual(opciones["messages"], [])
+
         self.assertTrue(pide_logica_proposicional(pregunta))
         self.assertFalse(pide_logica_proposicional("Busca en internet una tabla de verdad"))
         self.assertFalse(pide_logica_proposicional("¿Qué es la lógica proposicional?"))

@@ -87,6 +87,7 @@ from ecuaciones_lineales import responder_ecuacion_lineal
 from conteo_letras import responder_conteo_letras
 from logica_chat import HERRAMIENTA_LOGICA, pide_logica_proposicional, resolver_logica
 from calculo_chat import HERRAMIENTA_CALCULO, pide_calculo, resolver_calculo
+from ciclo_herramientas import ejecutar_herramienta_local
 from texto_chat import (responder_conteo_texto, restriccion_creativa,
                         ejercicio_textual, requiere_busqueda_directa, generar_texto_verificado)
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
@@ -4102,7 +4103,9 @@ def capacidades_evolucion(_auth=Depends(autorizar)):
             'auto_despliegue': False, 'auto_modificacion_de_codigo': False}
 
 class RespuestaModeloIncompleta(ValueError):
-    pass
+    def __init__(self, mensaje, *, recuperable=True):
+        super().__init__(mensaje)
+        self.recuperable = recuperable
 
 
 def mensaje_de_chat_completo(completion, *, permite_herramientas=False):
@@ -4110,6 +4113,9 @@ def mensaje_de_chat_completo(completion, *, permite_herramientas=False):
     motivo = getattr(opcion, "finish_reason", None)
     mensaje = getattr(opcion, "message", None)
     llamadas = getattr(mensaje, "tool_calls", None)
+    if motivo == "content_filter" or getattr(mensaje, "refusal", None):
+        raise RespuestaModeloIncompleta("El proveedor no pudo proporcionar la respuesta.",
+                                       recuperable=False)
     if permite_herramientas and motivo == "tool_calls" and llamadas:
         return mensaje
     contenido = getattr(mensaje, "content", None)
@@ -4118,18 +4124,29 @@ def mensaje_de_chat_completo(completion, *, permite_herramientas=False):
     raise RespuestaModeloIncompleta("El modelo no completó la respuesta.")
 
 
-def recuperar_modelo_incompleto(opciones):
-    """Un reintento no progresivo, solo cuando no se ha publicado el borrador."""
+def recuperar_modelo_incompleto(opciones, *, diagnostico=None):
+    """Único reintento no progresivo; mantiene herramientas y alcance original."""
+    instrucciones = ("La respuesta anterior no terminó. Emite únicamente la llamada "
+                     "a la herramienta solicitada, con argumentos completos y sin texto adicional.")
+    if diagnostico is not None:
+        instrucciones = ("El verificador local rechazó la propuesta anterior. Diagnóstico: "
+                         + diagnostico + ". Revisa las citas, datos y gramática del contrato original. "
+                         "Emite solo una nueva llamada a la misma herramienta. No inventes datos "
+                         "ni cambies los límites. Si no es verificable, usa la abstención indicada.")
     reintento = dict(opciones)
     reintento["messages"] = list(opciones.get("messages", [])) + [{
-        "role": "system", "content": "La respuesta anterior no terminó. Emite únicamente la llamada "
-        "a la herramienta solicitada, con argumentos completos y sin texto adicional."
-    }]
+        "role": "system", "content": instrucciones}]
     try:
         return mensaje_de_chat_completo(ai_client.chat.completions.create(**reintento),
                                         permite_herramientas=True)
     except RespuestaModeloIncompleta:
-        # El finalizador de lógica produce un diagnóstico explícito sin inventar resultados.
+        # El finalizador produce un diagnóstico explícito sin inventar resultados.
+        return SimpleNamespace(tool_calls=None, content=None)
+    except (APIConnectionError, APIStatusError) as error:
+        if diagnostico is None:
+            raise
+        # Conserva el rechazo local aunque la revisión no llegue a contestar.
+        logger.warning("Revisión de herramienta interrumpida (%s)", type(error).__name__)
         return SimpleNamespace(tool_calls=None, content=None)
 
 
@@ -4163,6 +4180,7 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta, *, retener_borrador=
     try:
         inicio_modelo = monotonic()
         primer_delta = True
+        revision_disponible = retener_borrador
         try:
             with ai_client.chat.completions.stream(**opciones) as flujo:
                 for evento in flujo:
@@ -4174,13 +4192,16 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta, *, retener_borrador=
                             yield linea({"delta": evento.delta})
                 mensaje = mensaje_de_chat_completo(
                     flujo.get_final_completion(), permite_herramientas=bool(opciones.get("tools")))
-        except RespuestaModeloIncompleta:
-            if not retener_borrador:
+        except RespuestaModeloIncompleta as exc:
+            if not retener_borrador or not exc.recuperable:
                 raise
+            revision_disponible = False
             mensaje = recuperar_modelo_incompleto(opciones)
         registrar_latencia_chat("modelo_stream", inicio_modelo)
         inicio_finalizar = monotonic()
-        resultado = finalizar_turno(mensaje)
+        revisar = (lambda diagnostico: recuperar_modelo_incompleto(opciones, diagnostico=diagnostico)
+                   ) if revision_disponible else None
+        resultado = finalizar_turno(mensaje, revisar=revisar)
         registrar_latencia_chat("finalizar_stream", inicio_finalizar)
         try:
             yield linea(resultado)
@@ -4687,36 +4708,21 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             resultado.update(finalizar_memoria_chat(pregunta))
             return resultado
 
-        def finalizar_turno(response_message):
-            if logica_local:
-                # Una sola comprobación terminal, sin otra llamada al modelo ni
-                # herramientas externas. Jamás se publica el borrador del proveedor,
-                # tampoco si el proveedor omite la llamada de herramienta exigida.
-                llamadas = response_message.tool_calls or []
-                try:
-                    if len(llamadas) != 1 or llamadas[0].function.name != "resolver_logica":
-                        raise ValueError("se esperaba una única comprobación lógica")
-                    resultado = resolver_logica(llamadas[0].function.arguments, pregunta)
-                except (ValueError, TypeError, AttributeError) as error:
-                    diagnostico = str(error) if isinstance(error, ValueError) else "estructura de llamada inválida"
-                    resultado = {"respuesta": "No pude verificar la formalización lógica. "
-                                 "No presentaré una conclusión como comprobada. "
-                                 "Diagnóstico: " + diagnostico + ".",
-                                 "verificacion_logica": {"estado": "sin_verificar", "diagnostico": diagnostico}}
-                guardar_en_historial("user", pregunta)
-                guardar_en_historial("assistant", resultado["respuesta"])
-                return resultado
-            if calculo_local:
-                try:
-                    llamadas = response_message.tool_calls or []
-                    if len(llamadas) != 1 or llamadas[0].function.name != "resolver_calculo":
-                        raise ValueError("no se recibió una fórmula verificable")
-                    resultado = resolver_calculo(llamadas[0].function.arguments, pregunta)
-                except (ValueError, TypeError, AttributeError) as error:
-                    diagnostico = str(error) if isinstance(error, ValueError) else "estructura de llamada inválida"
-                    resultado = {"respuesta":"No pude verificar un cálculo para este enunciado con el método disponible. "
-                                 "No presentaré un resultado numérico como comprobado. Diagnóstico: " + diagnostico + ".",
-                                 "verificacion_calculo":{"estado":"sin_verificar","diagnostico":diagnostico}}
+        def finalizar_turno(response_message, *, revisar=None):
+            if logica_local or calculo_local:
+                # La ruta elige una herramienta permitida; el ciclo contrasta
+                # sus argumentos antes de publicar cualquier respuesta.
+                if logica_local:
+                    contrato = dict(nombre="resolver_logica", ejecutar=resolver_logica,
+                                    evidencia="verificacion_logica", campo_abstencion="premisas",
+                                    aviso="No pude verificar la formalización lógica. "
+                                          "No presentaré una conclusión como comprobada.")
+                else:
+                    contrato = dict(nombre="resolver_calculo", ejecutar=resolver_calculo,
+                                    evidencia="verificacion_calculo", campo_abstencion="formula",
+                                    aviso="No pude verificar un cálculo para este enunciado con el método disponible. "
+                                          "No presentaré un resultado numérico como comprobado.")
+                resultado = ejecutar_herramienta_local(response_message, pregunta, revisar=revisar, **contrato)
                 guardar_en_historial("user", pregunta)
                 guardar_en_historial("assistant", resultado["respuesta"])
                 return resultado
@@ -4890,13 +4896,17 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         response = ai_client.chat.completions.create(**opciones)
         registrar_latencia_chat("modelo", inicio_modelo)
         inicio_finalizar = monotonic()
+        revision_disponible = logica_local or calculo_local
         try:
             mensaje = mensaje_de_chat_completo(response, permite_herramientas=bool(opciones.get("tools")))
-        except RespuestaModeloIncompleta:
-            if not (logica_local or calculo_local):
+        except RespuestaModeloIncompleta as exc:
+            if not revision_disponible or not exc.recuperable:
                 raise
+            revision_disponible = False
             mensaje = recuperar_modelo_incompleto(opciones)
-        resultado = finalizar_turno(mensaje)
+        revisar = (lambda diagnostico: recuperar_modelo_incompleto(opciones, diagnostico=diagnostico)
+                   ) if revision_disponible else None
+        resultado = finalizar_turno(mensaje, revisar=revisar)
         registrar_latencia_chat("finalizar", inicio_finalizar)
         resultado.update(finalizar_memoria_chat(pregunta))
         return resultado
