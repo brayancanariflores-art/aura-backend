@@ -46,7 +46,28 @@ class Ejecuciones:
             raise HTTPException(404, 'Ejecución desconocida')
         return fila
 
+    @staticmethod
+    def validar_seguimiento(modo, alcance):
+        if modo == 'hasta_completar' and (
+                not 1 <= len(alcance) <= 20
+                or any(p.get('estado_afirmado') != 'completada' for p in alcance)
+                or len({p['tarea_id'] for p in alcance}) != len(alcance)):
+            raise HTTPException(422, 'Selecciona tareas distintas y espera su finalización.')
+
+    @staticmethod
+    def _esperar_finalizacion(db, eid):
+        # Solo una autorización inicial explícita habilita la espera. Las
+        # ejecuciones anteriores y los cambios de modo no conceden ese permiso.
+        dato = db.execute("""SELECT detalle FROM historial_ejecucion WHERE ejecucion=?
+                            AND revision=0 AND evento='autorizada'""", (eid,)).fetchone()
+        permiso = json.loads(dato[0]) if dato else {}
+        return isinstance(permiso, dict) and permiso.get('esperar_finalizacion') is True
+
     def crear(self, eid, proyecto, modo, alcance):
+        self.validar_seguimiento(modo, alcance)
+        esperar = modo == 'hasta_completar'
+        if esperar:
+            modo = 'continuo'
         datos = json.dumps(alcance, sort_keys=True)
         with self.conectar() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -63,8 +84,10 @@ class Ejecuciones:
                                (eid, proyecto, modo, datos, 'activa' if modo == 'continuo' else 'espera_decision'))
                 except sqlite3.IntegrityError:
                     raise HTTPException(409, 'El proyecto ya tiene una ejecución abierta')
-                db.execute("INSERT INTO historial_ejecucion(ejecucion,revision,evento,detalle) VALUES (?,0,'autorizada','{}')", (eid,))
-            elif anterior != (proyecto, modo, datos):
+                permiso = {'esperar_finalizacion': True} if esperar else {}
+                db.execute("INSERT INTO historial_ejecucion(ejecucion,revision,evento,detalle) VALUES (?,0,'autorizada',?)",
+                           (eid, json.dumps(permiso)))
+            elif anterior != (proyecto, modo, datos) or esperar != self._esperar_finalizacion(db, eid):
                 raise HTTPException(409, 'El identificador ya tiene otro alcance autorizado')
         return self.obtener(eid)
 
@@ -83,7 +106,8 @@ class Ejecuciones:
                 return None
             detalle = self._detalle(db, fila)
             if revisar_bloqueo and fila['estado'] in ('bloqueada', 'espera_requisitos'):
-                detalle['comprobacion_actual'] = self._comprobacion_actual(fila, detalle['pendientes'][0], detalle['pendientes'])
+                detalle['comprobacion_actual'] = self._comprobacion_actual(
+                    fila, detalle['pendientes'][0], detalle['pendientes'], esperar=detalle['esperar_finalizacion'])
             if revisar_cierre and fila['estado'] == 'finalizada':
                 detalle['comprobacion_cierre'] = self._comprobacion_cierre(fila, detalle['alcance'])
             return detalle
@@ -103,14 +127,17 @@ class Ejecuciones:
             paso = pendientes[0]
             if paso.get('diagrama', {}).get('mision', '') != mision:
                 return None
-            actual = self._comprobacion_actual(fila, paso, pendientes)
+            actual = self._comprobacion_actual(fila, paso, pendientes, esperar=self._esperar_finalizacion(db, fila['id']))
             campos = ('paso', 'tarea_id', 'estado_afirmado', 'estado_observado', 'veredicto', 'motivo', 'orientacion', 'vinculos_pendientes', 'borrador_diagrama')
             return {'estado_ejecucion': fila['estado'], 'pasos_anticipados': sorted(anticipados), **{k: actual[k] for k in campos if k in actual}}
 
-    def _comprobacion_actual(self, fila, paso, pendientes=()):
+    def _comprobacion_actual(self, fila, paso, pendientes=(), *, esperar=False):
         ids = [p['tarea_id'] for p in pendientes if paso.get('diagrama') and p.get('diagrama') == paso['diagrama']]
         dato = self._leer_evidencia(fila['proyecto'], paso, consultar=ids)
         actual = self._evidencia_paso(fila, paso, dato=dato)
+        if esperar and fila['estado'] == 'espera_requisitos' and self._tarea_pendiente(actual):
+            actual.update(motivo='tarea_pendiente', orientacion=(
+                'AURA seguirá comprobando esta tarea en segundo plano hasta que figure como completada.'))
         for campo in ('vinculos_pendientes', 'borrador_diagrama'):
             if campo in dato:
                 actual[campo] = dato[campo]
@@ -154,6 +181,7 @@ class Ejecuciones:
         historial = [{**dict(e), 'detalle': json.loads(e['detalle'])} for e in eventos]
         anticipados = self._anticipados_vigentes((e['evento'], e['detalle']) for e in historial)
         return {**dict(fila), 'alcance': alcance, 'historial': historial,
+                'esperar_finalizacion': self._esperar_finalizacion(db, fila['id']),
                 'evidencias': [e['detalle'] for e in historial if 'veredicto' in e['detalle']],
                 'pendientes': [p for n, p in enumerate(alcance, 1) if n > fila['siguiente']
                                and (fila['modo'] == 'supervisado' or n == fila['siguiente'] + 1 or n not in anticipados)],
@@ -212,6 +240,8 @@ class Ejecuciones:
             if (revision != fila['revision'] or paso != fila['siguiente'] + 1
                     or fila['estado'] not in ('espera_decision', 'pausada', 'bloqueada')):
                 raise HTTPException(409, 'La corrección requiere el paso pendiente y la revisión vigente')
+            if self._esperar_finalizacion(db, eid):
+                raise HTTPException(409, 'Para cambiar la meta de finalización, cancela y autoriza otro alcance.')
             actual = self._alcance_vigente(db, fila)[paso - 1]
             if nuevo not in ('completada', 'pendiente') or nuevo == actual['estado_afirmado']:
                 raise HTTPException(422, 'Elige un estado esperado distinto para esta tarea')
@@ -412,6 +442,12 @@ class Ejecuciones:
             elif evidencia.get('motivo') in ('registro_ocupado', 'error_de_lectura', 'diagrama_no_vigente'):
                 break
 
+    @staticmethod
+    def _tarea_pendiente(evidencia):
+        return (evidencia['veredicto'] == 'contradicha_por_sqlite'
+                and evidencia['estado_afirmado'] == 'completada'
+                and evidencia['estado_observado'] == 'pendiente')
+
     def _comprobar(self, db, fila):
         try:
             alcance = self._alcance_vigente(db, fila)
@@ -431,8 +467,17 @@ class Ejecuciones:
         anticipados = self._anticipados(db, fila)
         if any(n > len(alcance) for n in anticipados):
             raise AlcanceInvalido('Anticipación fuera del alcance guardado')
-        afirmacion = alcance[indice]
-        evidencia = self._evidencia_paso(fila, afirmacion)
+        seguimiento = self._esperar_finalizacion(db, fila['id'])
+        if seguimiento and any(p['estado_afirmado'] != 'completada' for p in alcance):
+            raise AlcanceInvalido('La espera requiere tareas con meta de finalización')
+        if seguimiento and indice:
+            # En una misma lectura del registro comprueba los pasos ya acreditados
+            # y el actual. Si una tarea se reabrió, el cierre queda pendiente.
+            datos = self._leer_evidencias(fila['proyecto'], alcance[:indice + 1])
+            indice = next((i for i, d in enumerate(datos) if d['veredicto'] != 'verificada'), indice)
+            evidencia = self._evidencia_paso(fila, alcance[indice], indice + 1, dato=datos[indice])
+        else:
+            evidencia = self._evidencia_paso(fila, alcance[indice])
         era_anticipado = indice + 1 in anticipados
         if era_anticipado and evidencia['veredicto'] != 'verificada':
             # No borra el registro original: conserva el contraste que lo invalidó.
@@ -447,14 +492,21 @@ class Ejecuciones:
                 return
             evidencia['motivo'] = 'registro_ocupado_tras_reintento'
         faltantes = evidencia.get('requisitos_faltantes', [])
-        if (fila['modo'] == 'continuo' and evidencia['veredicto'] == 'registro_no_disponible'
+        espera_tarea = seguimiento and self._tarea_pendiente(evidencia)
+        espera_requisitos = (evidencia['veredicto'] == 'registro_no_disponible'
                 and evidencia.get('motivo') == 'requisitos_pendientes' and faltantes
                 and all(isinstance(r, dict) and r.get('estado') == 'pendiente' and r.get('tarea_id')
-                        for r in faltantes)):
-            anterior = db.execute("""SELECT detalle FROM historial_ejecucion WHERE ejecucion=?
-                AND evento='esperando_requisitos' ORDER BY revision DESC LIMIT 1""", (fila['id'],)).fetchone()
-            if fila['estado'] != 'espera_requisitos' or not anterior or json.loads(anterior[0]) != evidencia:
-                self._registrar(db, fila, 'espera_requisitos', indice, 'esperando_requisitos', evidencia)
+                        for r in faltantes))
+        if fila['modo'] == 'continuo' and (espera_tarea or espera_requisitos):
+            evento = 'esperando_finalizacion' if espera_tarea else 'esperando_requisitos'
+            if espera_tarea:
+                evidencia['motivo'] = 'tarea_pendiente'
+            anterior = db.execute("""SELECT evento,detalle FROM historial_ejecucion WHERE ejecucion=?
+                AND evento IN ('esperando_requisitos','esperando_finalizacion')
+                ORDER BY revision DESC LIMIT 1""", (fila['id'],)).fetchone()
+            if (fila['estado'] != 'espera_requisitos' or not anterior or anterior[0] != evento
+                    or json.loads(anterior[1]) != evidencia):
+                self._registrar(db, fila, 'espera_requisitos', indice, evento, evidencia)
                 fila = self._fila(db, fila['id'])
             self._revisar_independientes(db, fila, alcance)
             return
