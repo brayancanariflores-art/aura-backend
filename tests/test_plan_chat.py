@@ -194,6 +194,45 @@ class ChatPrivado(unittest.TestCase):
                 historial.assert_not_called()
                 memoria.assert_not_called()
 
+    def test_chat_conserva_respuesta_si_falla_la_fase_auxiliar(self):
+        from contextlib import nullcontext
+        mensaje = SimpleNamespace(content="Respuesta completa de prueba.", tool_calls=[])
+        cierre = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason="stop")])
+
+        class Flujo:
+            def __iter__(self):
+                yield SimpleNamespace(type="content.delta", delta=mensaje.content)
+
+            def get_final_completion(self):
+                return cierre
+
+        for progresivo in (False, True):
+            with self.subTest(progresivo=progresivo), patch.object(
+                    self.aura.ai_client.chat.completions, "stream", return_value=nullcontext(Flujo())) as flujo, patch.object(
+                    self.aura.ai_client.chat.completions, "create", return_value=cierre) as modelo, patch.object(
+                    self.aura, "guardar_memorias_automaticas",
+                    side_effect=sqlite3.OperationalError("database is locked")) as memoria, patch.object(
+                    self.aura, "guardar_en_historial") as historial:
+                r = self.chat.post("/chat", headers=self.headers, json={
+                    "texto": "Explica el sonido de una campana", "progresivo": progresivo})
+                r.raise_for_status()
+                if progresivo:
+                    eventos = [json.loads(linea) for linea in r.text.splitlines()]
+                    self.assertEqual(eventos[0], {"delta": mensaje.content})
+                    self.assertEqual(eventos[1], {"respuesta": mensaje.content})
+                    self.assertEqual(eventos[-1], {"fin": True, "estado_memoria_automatica": "incompleta"})
+                    self.assertFalse(any("error" in e for e in eventos))
+                    flujo.assert_called_once()
+                    modelo.assert_not_called()
+                else:
+                    self.assertEqual(r.json(), {"respuesta": mensaje.content,
+                                                "estado_memoria_automatica": "incompleta"})
+                    modelo.assert_called_once()
+                    flujo.assert_not_called()
+                memoria.assert_called_once()
+                self.assertEqual(historial.call_count, 2)
+                self.assertEqual(historial.call_args.args, ("assistant", mensaje.content))
+
     def test_promedio_valida_toda_la_lista(self):
         mensaje = SimpleNamespace(tool_calls=[], content='El promedio es 15.')
         opcion = SimpleNamespace(message=mensaje, finish_reason='stop')

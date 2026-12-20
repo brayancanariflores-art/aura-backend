@@ -76,7 +76,8 @@ class LogicaChat(unittest.TestCase):
         self.assertEqual(configuracion["opciones"]["tools"], [HERRAMIENTA_LOGICA])
         self.assertEqual(configuracion["opciones"]["tool_choice"]["function"]["name"], "resolver_logica")
         main = [n for n in tree.body if getattr(n, "name", "") in {
-            "generar_flujo_chat", "mensaje_de_chat_completo", "RespuestaModeloIncompleta", "recuperar_modelo_incompleto"}]
+            "generar_flujo_chat", "mensaje_de_chat_completo", "RespuestaModeloIncompleta", "recuperar_modelo_incompleto",
+            "finalizar_memoria_chat"}]
         pregunta = "Resuelve la lógica proposicional. La puerta está abierta."
         args = self.argumentos([("La puerta está abierta", "P")])
         llamada = NS(function=NS(name="resolver_logica", arguments=args))
