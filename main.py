@@ -92,6 +92,7 @@ from texto_chat import (responder_conteo_texto, restriccion_creativa,
 from verificacion_codigo import generar_python_verificado, pide_python_verificado, reparar_fragmento, verificar_fragmento
 from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, registro_ocupado, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, pide_omitir_busqueda, sin_citas
+from evidencia_literal import objeto_sin_duplicados
 from diagrama_chat import pide_dibujo_viga, responder_con_diagrama
 from voz_web import voice_routes
 app.include_router(voice_routes(autorizar, lambda: ai_client))
@@ -4517,8 +4518,16 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             respuesta_web = web_search(pregunta, ahora)
             guardar_en_historial("user", pregunta)
             _, separador, lista = respuesta_web.rpartition(SECCION)
-            guardar_en_historial("assistant", respuesta_web, fuentes_web=lista.splitlines() if separador else ())
-            return {"respuesta": respuesta_web if mostrar_fuentes else sin_citas(respuesta_web)}
+            fuentes = lista.splitlines() if separador and lista.strip() else []
+            guardar_en_historial("assistant", respuesta_web, fuentes_web=fuentes)
+            return {"respuesta": respuesta_web if mostrar_fuentes else sin_citas(respuesta_web),
+                    "verificacion_web": {
+                        "estado": "consultada" if fuentes else "sin_fuentes",
+                        "motivo": "fuentes_obtenidas" if fuentes else "sin_fuentes_verificables",
+                        "consultas_con_fuentes": int(bool(fuentes)),
+                        "consultas_sin_fuentes": int(not fuentes),
+                        "consultas_omitidas": 0, "solicitudes_invalidas": 0,
+                    }}
 
         if proyecto_ambiguo:
             respuesta = ("Tengo varios proyectos registrados y no quiero confundirlos. "
@@ -4707,8 +4716,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     result = "Herramienta no disponible."
                     if tool_call.function.name == "web_search":
                         try:
-                            args = json.loads(tool_call.function.arguments)
-                            query = args.get("query") if isinstance(args, dict) else None
+                            args = json.loads(tool_call.function.arguments, object_pairs_hook=objeto_sin_duplicados)
+                            query = args.get("query") if isinstance(args, dict) and set(args) == {"query"} else None
                             if not isinstance(query, str) or not 1 <= len(query.strip()) <= 2000:
                                 raise ValueError("Consulta inválida")
                             clave = " ".join(query.split())
@@ -4720,7 +4729,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                             else:
                                 result = web_search(query.strip(), ahora)
                                 resumen, separador, lista = result.rpartition(SECCION)
-                                if separador:
+                                if separador and lista.strip():
                                     fuentes_consultadas.extend(lista.splitlines())
                                     result = sin_citas(resumen)
                                     resumenes_con_fuentes[clave] = result
@@ -4747,7 +4756,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     try:
                         second_response = ai_client.chat.completions.create(model=MODEL, messages=messages)
                         assistant_reply = mensaje_de_chat_completo(second_response).content
-                    except (RespuestaModeloIncompleta, APITimeoutError, APIConnectionError, RateLimitError) as error:
+                    except (RespuestaModeloIncompleta, APIConnectionError, APIStatusError) as error:
                         # No reintentar ni descartar las consultas ya ejecutadas. Nunca
                         # convertir el borrador incompleto en una respuesta comprobada.
                         logger.warning("Síntesis web interrumpida (%s)", type(error).__name__)
@@ -4788,10 +4797,20 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 registro += SECCION + "\n".join(dict.fromkeys(fuentes_consultadas))
             guardar_en_historial("assistant", registro, fuentes_web=fuentes_consultadas)
             resultado = {"respuesta": assistant_reply}
-            if sintesis_interrumpida:
+            if response_message.tool_calls:
+                # Una consulta con fuentes no certifica la totalidad de los hechos.
+                # Entregar el estado incluso si la síntesis terminó sin cubrir todo.
+                if not fuentes_consultadas:
+                    estado, motivo = "sin_fuentes", "sin_fuentes_verificables"
+                elif sintesis_interrumpida:
+                    estado, motivo = "parcial", "sintesis_interrumpida"
+                elif sin_fuentes or omitidas_por_limite or solicitudes_invalidas:
+                    estado, motivo = "parcial", "cobertura_incompleta"
+                else:
+                    estado, motivo = "consultada", "fuentes_obtenidas"
                 resultado["verificacion_web"] = {
-                    "estado": "parcial",
-                    "motivo": "sintesis_interrumpida",
+                    "estado": estado,
+                    "motivo": motivo,
                     "consultas_con_fuentes": len(resumenes_con_fuentes),
                     "consultas_sin_fuentes": sin_fuentes,
                     "consultas_omitidas": len(omitidas_por_limite),

@@ -577,6 +577,11 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertIn('no se completó', r.json()['respuesta'])
         self.assertNotIn('Conclusión sin terminar', r.json()['respuesta'])
+        self.assertEqual(r.json()['verificacion_web'], {
+            'estado': 'sin_fuentes', 'motivo': 'sin_fuentes_verificables',
+            'consultas_con_fuentes': 0, 'consultas_sin_fuentes': 1,
+            'consultas_omitidas': 0, 'solicitudes_invalidas': 0,
+        })
 
     def test_plan_de_busquedas_comparte_evidencia_y_limita_ejecuciones(self):
         llamadas = [dict(id=str(i), type='function', function=dict(
@@ -607,6 +612,11 @@ class ChatPrivado(unittest.TestCase):
             self.assertIn('con fuentes: 2', parcial.json()['respuesta'])
             self.assertIn('sin fuentes verificables: 1', parcial.json()['respuesta'])
             self.assertIn('sin ejecutar por el límite: 1', parcial.json()['respuesta'])
+            self.assertEqual(parcial.json()['verificacion_web'], {
+                'estado': 'parcial', 'motivo': 'cobertura_incompleta',
+                'consultas_con_fuentes': 2, 'consultas_sin_fuentes': 1,
+                'consultas_omitidas': 1, 'solicitudes_invalidas': 0,
+            })
             self.assertEqual(buscar.call_count, 6)
             fuentes = self.chat.post('/chat', headers=self.headers, json={'texto': 'Dame las fuentes'})
             self.assertEqual(fuentes.json()['respuesta'], '- Muestra: https://example.org/lote')
@@ -617,8 +627,10 @@ class ChatPrivado(unittest.TestCase):
             import httpx
             respuestas[1].choices[0].finish_reason = 'length'
             respuestas[1].choices[0].message.content = 'BORRADOR INCOMPLETO'
-            for error in (respuestas[1], self.aura.APITimeoutError(request=httpx.Request(
-                    'POST', 'http://localhost/v1/chat/completions'))):
+            req = httpx.Request('POST', 'http://localhost/v1/chat/completions')
+            for error in (respuestas[1], self.aura.APITimeoutError(request=req),
+                          self.aura.APIStatusError('Fallo de síntesis simulado',
+                              response=httpx.Response(500, request=req), body=None)):
                 with self.subTest(fallo=type(error).__name__):
                     modelo.reset_mock()
                     buscar.reset_mock()
@@ -657,7 +669,26 @@ class ChatPrivado(unittest.TestCase):
             sin_fuentes = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
             self.assertEqual(sin_fuentes.status_code, 200)
             self.assertIn('fuentes verificables', sin_fuentes.json()['respuesta'])
+            self.assertEqual(sin_fuentes.json()['verificacion_web']['estado'], 'sin_fuentes')
             self.assertEqual(modelo.call_count, 1)
+
+            # El proveedor puede incumplir su propio esquema JSON. La ejecución
+            # no acepta claves ambiguas ni campos no autorizados.
+            mensaje.tool_calls = [SimpleNamespace(id=str(i), function=SimpleNamespace(
+                name='web_search', arguments=args)) for i, args in enumerate((
+                '{"query":"A","query":"B"}', '{"query":"C","extra":true}'))]
+            modelo.reset_mock()
+            buscar.reset_mock()
+            modelo.side_effect = [respuestas[0]]
+            invalida = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote ficticio.'})
+            invalida.raise_for_status()
+            self.assertEqual(invalida.json()['verificacion_web'], {
+                'estado': 'sin_fuentes', 'motivo': 'sin_fuentes_verificables',
+                'consultas_con_fuentes': 0, 'consultas_sin_fuentes': 0,
+                'consultas_omitidas': 0, 'solicitudes_invalidas': 2,
+            })
+            buscar.assert_not_called()
+            modelo.assert_called_once()
 
     def test_plan_local_desde_primera_lectura_sin_evidencia(self):
         proyecto = 'Proyecto Centinela'
