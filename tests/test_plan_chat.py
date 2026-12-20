@@ -168,6 +168,68 @@ class ChatPrivado(unittest.TestCase):
                     memorias.assert_not_called()
                     historial.assert_not_called()
 
+    def test_chat_no_confunde_fallo_de_recuperacion_con_propuesta_invalida(self):
+        from contextlib import nullcontext
+        import httpx
+        from openai import RateLimitError, APIConnectionError
+        req = httpx.Request("POST", "https://proveedor.invalid/v1/chat/completions")
+        cuota = RateLimitError("INFORMACION_PRIVADA_DEL_PROVEEDOR",
+                              response=httpx.Response(429, request=req),
+                              body={"code": "insufficient_quota"})
+        conexion = APIConnectionError(message="INFORMACION_PRIVADA_DEL_PROVEEDOR", request=req)
+        pregunta = "Calcula el área de un rectángulo de 17 por 13 cm."
+        borrador = "BORRADOR SIN COMPROBAR"
+        def propuesta(formula=None, datos=None):
+            llamadas = None if formula is None else [SimpleNamespace(function=SimpleNamespace(
+                name="resolver_calculo", arguments=json.dumps(dict(
+                    formula=formula, datos=datos, supuestos=[], unidad="cm²"))))]
+            return SimpleNamespace(choices=[SimpleNamespace(
+                finish_reason="tool_calls" if llamadas else "stop",
+                message=SimpleNamespace(content=borrador, tool_calls=llamadas))])
+        casos = (
+            (propuesta(), "recuperación de la respuesta"),
+            (propuesta("17*13", ["dato inventado"]), "faltan citas literales completas"),
+            (propuesta("997*13", ["17", "13"]), "un operando no aparece"),
+        )
+        for inicial, diagnostico in casos:
+            class Flujo:
+                def __iter__(self):
+                    yield SimpleNamespace(type="content.delta", delta=borrador)
+                def get_final_completion(self):
+                    return inicial
+            for exc, estado, codigo in ((cuota, 503, "proveedor_cuota"),
+                                         (conexion, 502, "proveedor_conexion")):
+                for progresivo in (False, True):
+                    with self.subTest(diagnostico=diagnostico, codigo=codigo, flujo=progresivo), \
+                         patch.object(self.aura, "cargar_historial_reciente", return_value=[]), \
+                         patch.object(self.aura, "buscar_recuerdos") as recuerdos, \
+                         patch.object(self.aura, "guardar_memorias_automaticas") as memoria, \
+                         patch.object(self.aura, "guardar_en_historial") as historial, \
+                         patch.object(self.aura, "web_search") as web, \
+                         patch.object(self.aura.ai_client.chat.completions, "stream",
+                                      return_value=nullcontext(Flujo())) as flujo, \
+                         patch.object(self.aura.ai_client.chat.completions, "create",
+                                      side_effect=[exc] if progresivo else [inicial, exc]) as crear:
+                        r = self.chat.post("/chat", headers=self.headers, json={
+                            "texto": pregunta, "progresivo": progresivo})
+                        if progresivo:
+                            r.raise_for_status()
+                            evento, = [json.loads(x) for x in r.text.splitlines()]
+                            self.assertEqual(evento["codigo_error"], codigo)
+                            self.assertNotIn("respuesta", evento)
+                            self.assertIn(diagnostico, evento["error"])
+                        else:
+                            self.assertEqual(r.status_code, estado)
+                            self.assertEqual(r.headers["X-Aura-Codigo-Error"], codigo)
+                            self.assertIn(diagnostico, r.json()["detail"])
+                        self.assertNotIn(borrador, r.text)
+                        self.assertNotIn("INFORMACION_PRIVADA_DEL_PROVEEDOR", r.text)
+                        self.assertEqual(crear.call_count + flujo.call_count, 2)
+                        recuerdos.assert_not_called()
+                        historial.assert_not_called()
+                        memoria.assert_not_called()
+                        web.assert_not_called()
+
     def test_chat_calculo_verificado_sin_publicar_borrador(self):
         from contextlib import nullcontext
         pregunta = "¿Cuál es la probabilidad de extraer una ficha azul de una bolsa con 7 azules y 9 rojas?"
