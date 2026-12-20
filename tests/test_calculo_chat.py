@@ -30,6 +30,26 @@ class CalculoChat(unittest.TestCase):
         self.assertFalse(pide_calculo("¿Cuál es la inflación actual?"))
         self.assertFalse(pide_calculo("¿Cuál fue la inflación de 2020?"))
         self.assertFalse(pide_calculo("Dibuja y calcula el área del triángulo"))
+        # Context and an offline preference do not invalidate literal inputs.
+        for q in (
+            "Hoy hay 12 pedidos, 3 entregados. ¿Qué porcentaje representan?",
+            "Calcula el porcentaje de entregas de hoy: 3 de 12",
+            "Si el precio actual es 120 y era 100, ¿qué porcentaje aumentó?",
+            "Calcula la media ponderada de 25 y 35 con pesos 2 y 3 sin internet.",
+            "Calcula la probabilidad de dos caras, sin consultar la web.",
+        ):
+            with self.subTest(q=q):
+                self.assertTrue(pide_calculo(q))
+        for q in (
+            "¿Cuál es la probabilidad de lluvia hoy?",
+            "¿Cuál es la probabilidad de lluvia hoy entre las 3 y 5?",
+            "¿Cuál es el porcentaje de inflación actual en 2026?",
+            "¿Cuál es el porcentaje de hogares sin internet?",
+            "Busca en internet y calcula el porcentaje de inflación actual",
+            "Calcula y dibuja el área de un terreno de 5 por 7 sin internet",
+        ):
+            with self.subTest(q=q):
+                self.assertFalse(pide_calculo(q))
 
     def test_modelo_y_citas(self):
         import json
@@ -67,6 +87,24 @@ class CalculoChat(unittest.TestCase):
         route=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="procesar_chat")
         cierre=next(n for n in ast.walk(route) if isinstance(n,ast.FunctionDef) and n.name=="finalizar_turno")
         historial=[]
+        from texto_chat import requiere_busqueda_directa, ejercicio_textual
+        from fuentes_chat import pedido_fuentes
+        asignacion=next(n for n in ast.walk(route) if isinstance(n,ast.Assign)
+                        and any(isinstance(t,ast.Name) and t.id=="calculo_local" for t in n.targets))
+        selector=compile(ast.Expression(asignacion.value),"<route-selector>","eval")
+        for q, esperado in (
+            ("Hoy hay 12 pedidos, 3 entregados. ¿Qué porcentaje representan?",True),
+            ("Calcula la probabilidad de dos caras, sin consultar la web.",True),
+            ("¿Cuál es la probabilidad de lluvia hoy?",False),
+            ("Busca en internet y calcula el porcentaje de inflación actual",False),
+            ("Calcula el porcentaje de 3 de 12 y dame fuentes",False),
+        ):
+            env_selector=dict(proyecto_actual=None,proyecto_ambiguo=False,
+                              ejercicio_local=ejercicio_textual(q),logica_local=False,
+                              requiere_web=requiere_busqueda_directa(q),
+                              mostrar_fuentes=pedido_fuentes(q)[0],pide_calculo=pide_calculo,pregunta=q)
+            with self.subTest(q=q):
+                self.assertEqual(eval(selector,env_selector),esperado)
         pregunta="Calcula el área de un rectángulo de 3 por 4"
         env=dict(logica_local=False,calculo_local=True,pregunta=pregunta,resolver_calculo=resolver_calculo,
                  guardar_en_historial=lambda *a: historial.append(a))
