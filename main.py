@@ -4209,6 +4209,29 @@ def finalizar_memoria_chat(pregunta, etapa="memoria"):
     return {}
 
 
+def diagnostico_proveedor_chat(exc):
+    """Contrato público acotado: no reenviar texto, cuerpos ni credenciales del proveedor."""
+    if isinstance(exc, AuthenticationError):
+        return 502, "proveedor_autenticacion", "El proveedor del modelo rechazó la autenticación."
+    if isinstance(exc, RateLimitError):
+        # Los proveedores compatibles pueden no incluir un code estructurado.
+        # Solo se consulta su valor o una señal de cuota conocida; no se publica
+        # ni registra el cuerpo del error.
+        codigo = getattr(exc, "code", None)
+        cuota = (codigo in ("insufficient_quota", "billing_hard_limit_reached", "credits_exhausted")
+                 or "no credits remaining" in str(exc)[:2000].casefold())
+        if cuota:
+            return 503, "proveedor_cuota", "El proveedor del modelo no tiene cuota disponible."
+        return 503, "proveedor_limite", "El proveedor del modelo alcanzó un límite de uso temporal."
+    if isinstance(exc, APITimeoutError):
+        return 504, "proveedor_tiempo", "El proveedor del modelo no respondió a tiempo."
+    if isinstance(exc, APIConnectionError):
+        return 502, "proveedor_conexion", "No se pudo conectar con el proveedor del modelo."
+    if isinstance(exc, APIStatusError):
+        return 502, "proveedor_http", "El proveedor del modelo rechazó la solicitud."
+    return None
+
+
 def generar_flujo_chat(opciones, finalizar_turno, pregunta, *, retener_borrador=False):
     def linea(evento):
         return json.dumps(evento, ensure_ascii=False) + "\n"
@@ -4249,6 +4272,10 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta, *, retener_borrador=
         yield linea({"fin": True, **estado_auxiliar})
     except RespuestaModeloIncompleta as exc:
         yield linea({"error": str(exc)})
+    except (APIConnectionError, APIStatusError) as exc:
+        _, codigo, mensaje = diagnostico_proveedor_chat(exc)
+        logger.warning("Chat progresivo rechazado por proveedor: %s", codigo)
+        yield linea({"error": mensaje, "codigo_error": codigo})
     except Exception:
         logger.exception("No se pudo completar el flujo del chat")
         yield linea({"error": "Se interrumpió la respuesta de AURA."})
@@ -4314,22 +4341,11 @@ def errores_modelo_chat():
         yield
     except RespuestaModeloIncompleta as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except AuthenticationError:
-        logger.exception("Error de autenticacion con OpenAI")
-        raise HTTPException(status_code=502, detail="Error de autenticacion con OpenAI")
-    except RateLimitError:
-        logger.exception("Limite de uso o cuota de OpenAI")
-        raise HTTPException(status_code=503, detail="OpenAI rechazo la solicitud por limite o cuota")
-    except APITimeoutError:
-        logger.exception("Tiempo de espera agotado al conectar con OpenAI")
-        raise HTTPException(status_code=504, detail="OpenAI no respondio a tiempo")
-    except APIConnectionError as exc:
-        logger.error("Error de conexion con OpenAI: tipo=%s, causa=%s", type(exc).__name__, type(exc.__cause__).__name__ if exc.__cause__ else "desconocida")
-        logger.warning("Conexion OpenAI fallida; se omite la traza para proteger credenciales")
-        raise HTTPException(status_code=502, detail="No se pudo conectar con OpenAI")
-    except APIStatusError as exc:
-        logger.error("OpenAI devolvio un error HTTP: status=%s", exc.status_code)
-        raise HTTPException(status_code=502, detail="OpenAI devolvio un error al procesar el mensaje")
+    except (APIConnectionError, APIStatusError) as exc:
+        estado, codigo, mensaje = diagnostico_proveedor_chat(exc)
+        logger.warning("Chat rechazado por proveedor: %s", codigo)
+        raise HTTPException(status_code=estado, detail=mensaje,
+                            headers={"X-Aura-Codigo-Error": codigo}) from exc
     except Exception:
         logger.exception("Error interno de AURA")
         raise HTTPException(status_code=500, detail="Error interno de AURA")
