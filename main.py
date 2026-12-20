@@ -4130,6 +4130,24 @@ def registrar_latencia_chat(etapa, inicio):
     logger.info("latencia_chat etapa=%s ms=%.1f", etapa, (monotonic() - inicio) * 1000)
 
 
+def finalizar_memoria_chat(pregunta, etapa="memoria"):
+    """La memoria automática es una fase auxiliar, no una condición de respuesta.
+
+    No reintentar: una escritura anterior de la misma fase pudo haberse completado.
+    Las órdenes explícitas de memoria conservan su tratamiento y sus errores.
+    """
+    inicio = monotonic()
+    try:
+        guardar_memorias_automaticas(pregunta)
+    except Exception as exc:
+        # Evitar trazas con posibles datos de memoria o credenciales.
+        logger.warning("Fase auxiliar de memoria incompleta (%s)", type(exc).__name__)
+        return {"estado_memoria_automatica": "incompleta"}
+    finally:
+        registrar_latencia_chat(etapa, inicio)
+    return {}
+
+
 def generar_flujo_chat(opciones, finalizar_turno, pregunta, *, retener_borrador=False):
     def linea(evento):
         return json.dumps(evento, ensure_ascii=False) + "\n"
@@ -4159,10 +4177,10 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta, *, retener_borrador=
         try:
             yield linea(resultado)
         finally:
-            inicio_memoria = monotonic()
-            guardar_memorias_automaticas(pregunta)
-            registrar_latencia_chat("memoria_stream", inicio_memoria)
-        yield linea({"fin": True})
+            estado_auxiliar = finalizar_memoria_chat(pregunta, "memoria_stream")
+        # Una respuesta ya finalizada no se convierte en un fallo del chat si
+        # la fase auxiliar falla; el cierre registra la degradación por separado.
+        yield linea({"fin": True, **estado_auxiliar})
     except RespuestaModeloIncompleta as exc:
         yield linea({"error": str(exc)})
     except Exception:
@@ -4633,7 +4651,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             resultado = generar_python_verificado(ai_client, MODEL, messages)
             guardar_en_historial("user", pregunta)
             guardar_en_historial("assistant", resultado["respuesta"])
-            guardar_memorias_automaticas(pregunta)
+            resultado.update(finalizar_memoria_chat(pregunta))
             return resultado
 
         def finalizar_turno(response_message):
@@ -4837,9 +4855,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             mensaje = recuperar_modelo_incompleto(opciones)
         resultado = finalizar_turno(mensaje)
         registrar_latencia_chat("finalizar", inicio_finalizar)
-        inicio_memoria = monotonic()
-        guardar_memorias_automaticas(pregunta)
-        registrar_latencia_chat("memoria", inicio_memoria)
+        resultado.update(finalizar_memoria_chat(pregunta))
         return resultado
 
     except RespuestaModeloIncompleta as exc:
