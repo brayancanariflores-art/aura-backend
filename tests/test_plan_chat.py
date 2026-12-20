@@ -281,7 +281,12 @@ class ChatPrivado(unittest.TestCase):
                 return primero
         area = "Determina el área de un rectángulo de 7 cm de ancho por 9 cm de alto."
         grupo = "Determina cuántas combinaciones de 3 personas se pueden elegir entre 8."
+        decimal = "Calcula el porcentaje de 83,42 sobre 166,84."
+        cientifico = "Calcula el porcentaje de 37e-2 sobre 1,48."
         for pregunta, formula, esperado in ((area, "7*9", "63"), (grupo, "comb(8,3)", "56"),
+                                            (decimal, "83.42/166.84*100", "50"),
+                                            (cientifico, "0.37/1.48*100", "25"),
+                                            (cientifico, "37/1.48*100", None),
                                             (area, "999*9", None), (area, "", None)):
             texto = json.dumps(dict(formula=formula, unidad="cm²" if pregunta == area else "", supuestos=[]))
             segunda = NS(choices=[NS(finish_reason="stop", message=NS(tool_calls=None, content=texto))])

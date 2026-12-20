@@ -296,17 +296,33 @@ def operandos_literales(pregunta):
     """Solo cifras independientes del turno. Las ambigüedades conservan la ruta habitual."""
     if not isinstance(pregunta, str) or not 1 <= len(pregunta) <= 250:
         return None
-    if re.search(r",\d|(?<!\d)\.\d|\d\.\d+\.\d|\d\s*[:/–-]\s*\d", pregunta):
+    # No convertir fechas, intervalos, fracciones ni listas compactas en
+    # datos escalares sin una formalización explícita del enunciado.
+    if re.search(r"[\[\]]|(?<!\d)\.\d|\d\.\d+\.\d|\d\s*[:/–-]\s*\d", pregunta):
         return None
-    cifras = list(re.finditer(r"(?:(?<!\w)[+−-])?\d+(?:\.\d+)?", pregunta))
+    cifras = list(_CIFRA_CITADA.finditer(pregunta))
     if not 1 <= len(cifras) <= 12:
         return None
+    # En una enumeración una coma pegada puede separar elementos o ser
+    # decimal. No inventar esa decisión al proporcionar citas automáticas.
+    # El mecanismo normal de propuestas sigue disponible para aclararla.
+    contexto_lista = bool(_ENTORNO_LISTA.search(_normal(pregunta)))
     for m in cifras:
         token = m.group()
-        if (not _LITERAL.fullmatch(token.lstrip("+−-")) or re.fullmatch(r"(19|20)\d{2}", token)
+        if (re.fullmatch(r"[+−-]?(19|20)\d{2}", token)
+                or token.count(",") + token.count(".") > 1
+                or (contexto_lista and "," in token)
                 or re.search(r"\w$", pregunta[:m.start()]) or re.match(r"\w", pregunta[m.end():])
                 or not cita_anclada(token, pregunta)):
             return None
+        try:
+            # Solo cifras completas con interpretación única y dentro de los
+            # límites del verificador. No se elige una convención por el modelo.
+            if len(_valor_citado(token, [], False)) != 1:
+                return None
+        except ValueError:
+            return None
+
     return [m.group() for m in cifras]
 
 
