@@ -122,6 +122,14 @@ class EsperaFinalizacion(unittest.TestCase):
                 self.assertEqual((reintento['estado'], reintento['siguiente']), ('activa', 1))
                 self.assertEqual(reintento['historial'][-1]['evento'], 'reintento_pendiente')
                 self.assertEqual(reintento['evidencias'][-1]['paso'], 1)
+                # Una pausa no borra la evidencia que debe renovarse.
+                if not persistente:
+                    pausa = m.control(eid, 'pausar', reintento['revision'])
+                    m = self.conectar()
+                    m.verificar = lector
+                    m.recuperar()
+                    self.assertEqual(m.obtener(eid), pausa)
+                    m.control(eid, 'reanudar', pausa['revision'])
                 # La recuperación no vuelve a la lectura individual y no
                 # da por válido el cierre basándose en un registro antiguo.
                 m.recuperar()
@@ -135,6 +143,16 @@ class EsperaFinalizacion(unittest.TestCase):
                     m.recuperar()
                     resultado = m.obtener(eid)
                 self.assertEqual((resultado['estado'], resultado['siguiente']), ('finalizada', 2))
+                # El seguimiento toma la última evidencia por paso: el cierre
+                # debe publicar también la lectura recuperada del paso 1.
+                ultimas = {e['paso']: e for e in resultado['evidencias']}
+                self.assertEqual({p: e['veredicto'] for p,e in ultimas.items()},
+                                 {1:'verificada', 2:'verificada'})
+                if not persistente:
+                    recibo = resultado['historial'][-1]['detalle']['revalidaciones_recuperadas']
+                    self.assertEqual([(e['paso'], e['tarea_id'], e['estado_observado']) for e in recibo],
+                                     [(1, 'a', 'completada')])
+                    self.assertIn('reintento_pendiente', [e['evento'] for e in resultado['historial']])
                 self.assertTrue(resultado['requiere_autorizacion_otro_proyecto'])
 
     def test_presupuesto_de_ronda_conserva_continuacion_durable(self):
