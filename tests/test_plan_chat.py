@@ -524,13 +524,45 @@ class ChatPrivado(unittest.TestCase):
             self.assertEqual(fuentes.json()['respuesta'], '- Muestra: https://example.org/lote')
             buscar.side_effect = None
 
+            # Un fallo de síntesis no tiene que perder las búsquedas ya ejecutadas.
+            # Conserva la regla anterior de no publicar ni almacenar el borrador truncado.
+            import httpx
             respuestas[1].choices[0].finish_reason = 'length'
-            modelo.side_effect = respuestas
-            with patch.object(self.aura, 'guardar_en_historial') as historial:
-                truncada = self.chat.post('/chat', headers=self.headers, json={'texto': 'Describe el lote de muestra.'})
-                self.assertEqual(truncada.status_code, 502)
-                historial.assert_not_called()
+            respuestas[1].choices[0].message.content = 'BORRADOR INCOMPLETO'
+            for error in (respuestas[1], self.aura.APITimeoutError(request=httpx.Request(
+                    'POST', 'http://localhost/v1/chat/completions'))):
+                with self.subTest(fallo=type(error).__name__):
+                    modelo.reset_mock()
+                    buscar.reset_mock()
+                    modelo.side_effect = [respuestas[0], error]
+                    buscar.side_effect = [
+                        'Dato A' + self.aura.SECCION + '- A: https://example.org/a',
+                        'La búsqueda no se completó.',
+                        'Dato C' + self.aura.SECCION + '- C: https://example.org/c',
+                    ]
+                    truncada = self.chat.post('/chat', headers=self.headers,
+                        json={'texto': 'Describe el lote de muestra.'})
+                    truncada.raise_for_status()
+                    datos = truncada.json()
+                    self.assertEqual(datos['verificacion_web'], {
+                        'estado': 'parcial', 'motivo': 'sintesis_interrumpida',
+                        'consultas_con_fuentes': 2, 'consultas_sin_fuentes': 1,
+                        'consultas_omitidas': 1, 'solicitudes_invalidas': 0,
+                    })
+                    self.assertIn('No pude completar la síntesis', datos['respuesta'])
+                    self.assertIn('Dato A', datos['respuesta'])
+                    self.assertIn('Dato C', datos['respuesta'])
+                    self.assertNotIn('BORRADOR INCOMPLETO', datos['respuesta'])
+                    self.assertNotIn('BORRADOR INCOMPLETO', self.aura.cargar_historial_reciente(limite=1)[0]['content'])
+                    self.assertEqual(buscar.call_count, 3)
+                    self.assertEqual(modelo.call_count, 2)
+                    fuentes = self.chat.post('/chat', headers=self.headers, json={'texto': 'Dame las fuentes'})
+                    self.assertEqual(fuentes.json()['respuesta'].splitlines(),
+                        ['- A: https://example.org/a', '- C: https://example.org/c'])
+                    self.assertEqual(buscar.call_count, 3)
+                    self.assertEqual(modelo.call_count, 2)
 
+            buscar.side_effect = None
             buscar.return_value = 'No pude obtener fuentes verificables.'
             modelo.reset_mock()
             modelo.side_effect = [respuestas[0]]
