@@ -2497,6 +2497,37 @@ class ChatPrivado(unittest.TestCase):
                 self.assertEqual(len(self.servicio.entradas), 2)
         self.assertEqual(tareas, self.aura.listar_tareas(None, None))
 
+    def test_seguimiento_autorizado_espera_tareas_sin_abrir_chat(self):
+        carpeta = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(self.aura, 'TASK_DB', str(carpeta / 'tareas.db')))
+        self.enterContext(patch.object(self.aura, 'AGENT_DB', str(carpeta / 'agente.db')))
+        self.aura.inicializar_tareas()
+        motor = self.aura.Ejecuciones(self.aura.agente_db, self.aura.verificar_estados_sqlite)
+        self.enterContext(patch.object(self.aura, 'ejecuciones', motor))
+        proyecto = 'Proyecto Centinela'
+        ids = [self.aura.guardar_tarea(proyecto, t)['id'] for t in ('Verificar el inventario', 'Contrastar el informe')]
+        ruta = '/autonomia/ejecuciones'
+        eid = str(uuid.uuid4())
+        pedido = dict(proyecto=proyecto, modo='hasta_completar', id_envio=eid, confirmar=True,
+                      afirmaciones=[dict(tarea_id=t, estado_afirmado='completada') for t in ids])
+        self.assertEqual(self.chat.post(ruta, json=pedido).status_code, 401)
+        previa = self.chat.post(ruta, headers=self.headers, json={**pedido, 'confirmar': False})
+        self.assertEqual(previa.json()['estado'], 'vista_previa')
+        self.assertIsNone(motor.ultima_del_proyecto(proyecto))
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            recibo = self.chat.post(ruta, headers=self.headers, json=pedido)
+            recibo.raise_for_status()
+            self.assertTrue(recibo.json()['esperar_finalizacion'])
+            self.assertEqual(motor.obtener(eid)['estado'], 'espera_requisitos')
+            self.assertEqual(len(self.aura.listar_tareas(proyecto, 'pendiente')), 2)
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': '¿Qué bloquea el Proyecto Centinela?'})
+            self.assertIn('sigue pendiente', r.json()['respuesta'])
+            for i, tarea in enumerate(ids, 1):
+                self.chat.post(f'/tareas/{tarea}/completar', headers=self.headers).raise_for_status()
+                self.assertEqual(motor.obtener(eid)['siguiente'], i)
+            self.assertEqual(motor.obtener(eid)['estado'], 'finalizada')
+            modelo.assert_not_called()
+
     def test_chat_y_api_revisan_cierre_actual_sin_cambiar_la_ejecucion(self):
         carpeta = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(self.aura, 'TASK_DB', str(carpeta / 'tareas.db')))

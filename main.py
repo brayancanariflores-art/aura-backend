@@ -4290,6 +4290,9 @@ def consultar_bloqueo_proyecto(proyecto, *, actual=False):
     else:
         evidencia = next((e for e in reversed(ejecucion['evidencias']) if e['paso'] == paso), {})
         respuesta = [f'La última comprobación del paso {paso} de {proyecto} quedó bloqueada.']
+    if espera and evidencia.get('motivo') == 'tarea_pendiente':
+        return (f'La tarea del paso {paso} de {proyecto} sigue pendiente. '
+                'AURA volverá a comprobarla con el chat cerrado. Puedes pausar o cancelar el seguimiento.')
     if espera:
         respuesta.append('AURA volverá a comprobar el paso cuando se complete una tarea del proyecto.')
     for requisito in evidencia.get('requisitos_faltantes', []):
@@ -5330,6 +5333,8 @@ def _plan_revisado_chat(pregunta, *, mision='', estado_espacio=None):
         if contraste['estado_ejecucion'] == 'espera_requisitos':
             if contraste['veredicto'] == 'verificada':
                 diagnostico = "El registro actual ya coincide. La comprobación automática está pendiente."
+            elif contraste.get('motivo') == 'tarea_pendiente':
+                diagnostico = contraste['orientacion']
             elif contraste.get('motivo') == 'requisitos_pendientes':
                 diagnostico += " AURA volverá a comprobarlos cuando se complete una tarea del proyecto."
         vinculos = contraste.get('vinculos_pendientes', [])
@@ -5865,7 +5870,7 @@ class AutorizacionComprobaciones(PeticionVerificarHechos):
     afirmaciones: list[AfirmacionConEvidencia] = Field(min_length=1, max_length=20)
     diagrama: ReferenciaDiagrama | None = None
     id_envio: uuid.UUID
-    modo: str = Field(pattern=r'^(supervisado|continuo)$')
+    modo: str = Field(pattern=r'^(supervisado|continuo|hasta_completar)$')
     confirmar: bool = False
 
 
@@ -5906,6 +5911,7 @@ def autorizar_comprobaciones(p: AutorizacionComprobaciones, trabajos: Background
     if not proyecto:
         raise HTTPException(422, 'Se requiere un proyecto registrado')
     alcance = [a.model_dump(exclude_none=True) for a in p.afirmaciones]
+    ejecuciones.validar_seguimiento(p.modo, alcance)
     if not p.diagrama and any('bloque_evidencia' in paso for paso in alcance):
         raise HTTPException(422, 'Vincula la evidencia a una revisión del proyecto.')
     if p.diagrama:
