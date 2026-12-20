@@ -477,7 +477,10 @@ class ChatPrivado(unittest.TestCase):
             for pedido in ('Sin internet, explica qué significa actualidad.',
                            'Explica cómo se forman las noticias sin consultar la web.',
                            'No busques en línea. Resume este texto.',
-                           'Resume esto sin buscar nada por internet.'):
+                           'Resume esto sin buscar nada por internet.',
+                           'Dame noticias de hoy sin recurrir a internet.',
+                           'No hagas búsquedas en internet. Explica esto.',
+                           'Evita consultar fuentes externas. Explica lo que sabes.'):
                 r = self.chat.post('/chat', headers=self.headers, json={'texto': pedido})
                 self.assertEqual(r.json()['respuesta'], mensaje.content)
                 self.assertNotIn('tools', modelo.call_args.kwargs)
