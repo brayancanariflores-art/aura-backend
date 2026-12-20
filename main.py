@@ -86,7 +86,10 @@ from promedio_chat import responder_promedio
 from ecuaciones_lineales import responder_ecuacion_lineal
 from conteo_letras import responder_conteo_letras
 from logica_chat import HERRAMIENTA_LOGICA, pide_logica_proposicional, resolver_logica
+from logica_deduccion import formalizar_deduccion
+from logica_hablantes import formalizar_hablantes
 from calculo_chat import HERRAMIENTA_CALCULO, pide_calculo, resolver_calculo
+from calculo_extraccion import formalizar_extraccion
 from ciclo_herramientas import ejecutar_herramienta_local
 from texto_chat import (responder_conteo_texto, restriccion_creativa,
                         ejercicio_textual, requiere_busqueda_directa, generar_texto_verificado)
@@ -4125,9 +4128,13 @@ def mensaje_de_chat_completo(completion, *, permite_herramientas=False, seleccio
                                        recuperable=False)
     if permite_herramientas and motivo == "tool_calls" and llamadas:
         return mensaje
-    if (not llamadas and motivo in ("stop", "tool_calls")
-            and isinstance(seleccion, dict) and seleccion.get("type") == "function"
-            and seleccion.get("function", {}).get("name") in ("resolver_logica", "resolver_calculo")):
+    local = (permite_herramientas and isinstance(seleccion, dict) and seleccion.get("type") == "function"
+             and seleccion.get("function", {}).get("name") in ("resolver_logica", "resolver_calculo"))
+    if local and motivo == "stop" and llamadas:
+        # Algunos proveedores cierran con stop aun con argumentos. Solo el
+        # verificador local puede consumirlos y comprobará nombre y cantidad.
+        return mensaje
+    if local and not llamadas and motivo in ("stop", "tool_calls", "length"):
         raise RespuestaModeloIncompleta("Falta la propuesta para el verificador local.", sin_llamada=True)
     contenido = getattr(mensaje, "content", None)
     if motivo == "stop" and not llamadas and isinstance(contenido, str) and contenido.strip():
@@ -4142,7 +4149,8 @@ def recuperar_modelo_incompleto(opciones, *, diagnostico=None, sin_llamada=False
         try:
             return pedir_argumentos_locales(opciones, ai_client.chat.completions.create,
                                              mensaje_de_chat_completo)
-        except (RespuestaModeloIncompleta, APIConnectionError, APIStatusError):
+        except (RespuestaModeloIncompleta, APIConnectionError, APIStatusError) as error:
+            logger.warning("verificador_chat fase=json error=%s", type(error).__name__)
             return SimpleNamespace(tool_calls=None, content=None)
     instrucciones = ("La respuesta anterior no terminó. Emite únicamente la llamada "
                      "a la herramienta solicitada, con argumentos completos y sin texto adicional.")
@@ -4156,7 +4164,7 @@ def recuperar_modelo_incompleto(opciones, *, diagnostico=None, sin_llamada=False
         "role": "system", "content": instrucciones}]
     try:
         return mensaje_de_chat_completo(ai_client.chat.completions.create(**reintento),
-                                        permite_herramientas=True)
+                                        permite_herramientas=True, seleccion=opciones.get("tool_choice"))
     except RespuestaModeloIncompleta:
         # El finalizador produce un diagnóstico explícito sin inventar resultados.
         return SimpleNamespace(tool_calls=None, content=None)
@@ -4353,6 +4361,31 @@ def responder_artefacto_codigo_chat(pregunta, normal_pregunta):
         return resultado
 
 
+def verificar_enunciado_local(pregunta):
+    """Solo gramáticas que cubren el mensaje entero. Nunca usa el borrador del modelo."""
+    for formalizar, resolver, clave in (
+            (formalizar_deduccion, resolver_logica, "verificacion_logica"),
+            (formalizar_hablantes, resolver_logica, "verificacion_logica"),
+            (formalizar_extraccion, resolver_calculo, "verificacion_calculo")):
+        datos = formalizar(pregunta)
+        if datos is None:
+            continue
+        try:
+            resultado = resolver(json.dumps(datos, ensure_ascii=False), pregunta)
+        except ValueError:
+            # Las citas, los límites y la gramática del verificador siguen vigentes.
+            return None
+        evidencia = resultado[clave]
+        evidencia["origen"] = "gramatica_local"
+        if formalizar is formalizar_hablantes and evidencia["compatibles"] == 1:
+            frases = [f"{v['id']} " + ("dice la verdad" if evidencia["valores_fijos"][v["id"]] else "miente")
+                      for v in datos["variables"]]
+            resultado["respuesta"] = ("Hay una única solución. " + " y ".join(frases)
+                                      + ".\n\n" + resultado["respuesta"])
+        return resultado
+    return None
+
+
 @app.post("/chat")
 def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     pregunta = peticion.texto.strip()
@@ -4464,6 +4497,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     codigo_solicitado = pide_artefacto_codigo(normal_pregunta)
     if codigo_solicitado:
         return responder_artefacto_codigo_chat(pregunta, normal_pregunta)
+    comprobado = verificar_enunciado_local(pregunta)
+    if comprobado is not None:
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", comprobado["respuesta"])
+        return comprobado
     espacio = resolver_espacio(entrada_espacio)
     if espacio is not None:
         guardar_en_historial("user", pregunta)
