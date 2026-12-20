@@ -31,7 +31,7 @@ class Servicio(BaseHTTPRequestHandler):
             consulta = json.loads(json.loads(datos)['messages'][-1]['content'])
             self.server.entradas.append(consulta)
             if 'observaciones_para_revision' in consulta:
-                criterio = 'Cotejar la etiqueta' if consulta['observaciones_para_revision'] else ''
+                criterio = 'Cotejar la etiqueta' if consulta['observaciones_para_revision'] else getattr(self.server, 'criterio_inicial', '')
                 plan = {'pasos': [{'tipo': 'revisar_tarea_existente', 'descripcion': 'Verificar etiqueta',
                                    'criterio_verificacion': criterio, 'evidencia_ids': [consulta['tareas'][0]['id']]}]}
             else:
@@ -2063,6 +2063,27 @@ class ChatPrivado(unittest.TestCase):
         self.assertEqual(recuperado.status_code, 200)
         self.assertIn('Cotejar la etiqueta', recuperado.json()['respuesta'])
         self.assertEqual(len(self.servicio.entradas), 3)
+        self.assertEqual(tareas, self.aura.listar_tareas(None, None))
+
+    def test_chat_conserva_plan_parcial_y_respeta_rechazo_del_proveedor(self):
+        pedido = {'texto': 'Plan revisado para Proyecto Centinela', 'progresivo': True}
+        tareas = self.aura.listar_tareas(None, None)
+        with patch.object(self.servicio, 'criterio_inicial', 'Cotejar la etiqueta', create=True):
+            for opciones, mostrar in (
+                    ([], True),
+                    ([{'index': 0, 'finish_reason': 'content_filter', 'message': {
+                        'role': 'assistant', 'content': None}}], False),
+                    ([{'index': 0, 'finish_reason': 'stop', 'message': {
+                        'role': 'assistant', 'content': None, 'refusal': 'detalle ficticio'}}], False)):
+                self.servicio.entradas.clear()
+                with patch.object(self.servicio, 'opciones_auditor', opciones, create=True):
+                    respuesta = self.chat.post('/chat', headers=self.headers, json=pedido)
+                self.assertEqual(respuesta.status_code, 200)
+                texto = respuesta.json()['respuesta']
+                self.assertIn('No pude completar la revisión', texto)
+                self.assertNotIn('detalle ficticio', texto)
+                self.assertEqual('Cotejar la etiqueta' in texto, mostrar)
+                self.assertEqual(len(self.servicio.entradas), 2)
         self.assertEqual(tareas, self.aura.listar_tareas(None, None))
 
     def test_ejecucion_continua_verifica_solo_el_alcance_confirmado(self):
