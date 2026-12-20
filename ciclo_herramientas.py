@@ -4,7 +4,38 @@ No invoca modelos ni herramientas externas por su cuenta. La ruta del chat
 suministra, como máximo, una nueva propuesta con el mismo contrato autorizado.
 """
 import json
+from types import SimpleNamespace
 from evidencia_literal import objeto_sin_duplicados
+
+
+def pedir_argumentos_locales(opciones, crear, obtener_mensaje):
+    """Recupera una propuesta ausente en modo JSON, sin habilitar herramientas.
+
+    El nombre y el esquema provienen del servidor. La nueva propuesta pasa
+    intacta por el mismo validador de citas, gramática, duplicados y límites.
+    Nunca se interpreta la prosa original como fórmula o como instrucción.
+    """
+    nombre = opciones["tool_choice"]["function"]["name"]
+    herramientas = opciones.get("tools", [])
+    mensajes = opciones.get("messages", [])
+    if (nombre not in ("resolver_logica", "resolver_calculo") or len(herramientas) != 1
+            or herramientas[0]["function"]["name"] != nombre
+            or not mensajes or mensajes[-1].get("role") != "user"):
+        return SimpleNamespace(tool_calls=None, content=None)
+    funcion = herramientas[0]["function"]
+    instruccion = (
+        "Devuelve solo un objeto JSON con los argumentos del cálculo local. "
+        "No incluyas el nombre de la función, envoltorios, respuestas ni Markdown. "
+        "Las citas deben ser copias literales del mensaje. "
+        + funcion["description"] + " "
+        + ("Si no procede un objetivo, omite esa clave. Para abstenerte usa premisas vacías. "
+           if nombre == "resolver_logica" else "")
+        + "Esquema JSON: " + json.dumps(funcion["parameters"], ensure_ascii=False))
+    propuesta = obtener_mensaje(crear(
+        model=opciones["model"], response_format={"type": "json_object"},
+        messages=[{"role": "system", "content": instruccion}, mensajes[-1]]))
+    llamada = SimpleNamespace(function=SimpleNamespace(name=nombre, arguments=propuesta.content))
+    return SimpleNamespace(tool_calls=[llamada], content=None, recuperacion_json=True)
 
 
 def _abstencion(argumentos, campo):
@@ -31,8 +62,12 @@ def ejecutar_herramienta_local(mensaje, pregunta, *, nombre, ejecutar, evidencia
     def intento(candidato):
         try:
             llamadas = getattr(candidato, 'tool_calls', None) or []
-            if len(llamadas) != 1 or llamadas[0].function.name != nombre:
-                return None, 'no se recibió una única llamada a la herramienta seleccionada', False
+            if not llamadas:
+                return None, 'no se recibió una propuesta completa para el verificador', False
+            if len(llamadas) != 1:
+                return None, 'se recibieron varias llamadas en lugar de una', False
+            if llamadas[0].function.name != nombre:
+                return None, 'la llamada no corresponde al verificador seleccionado', False
             argumentos = llamadas[0].function.arguments
         except (TypeError, AttributeError, KeyError, IndexError):
             return None, 'estructura de llamada inválida', False
@@ -46,6 +81,8 @@ def ejecutar_herramienta_local(mensaje, pregunta, *, nombre, ejecutar, evidencia
 
     resultado, diagnostico, corregible = intento(mensaje)
     if resultado is not None:
+        if getattr(mensaje, 'recuperacion_json', False) is True:
+            resultado[evidencia]['recuperacion_formato'] = 'json_validado'
         return resultado
     revision = None
     if corregible and revisar is not None:

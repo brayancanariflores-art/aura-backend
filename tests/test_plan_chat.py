@@ -240,6 +240,82 @@ class ChatPrivado(unittest.TestCase):
                     self.assertEqual(historial.call_count, 2)
                     memoria.assert_called_once()
 
+    def test_chat_recupera_propuesta_ausente_sin_publicar_prosa(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace as NS
+
+        def salida(texto, motivo="stop", negativa=None):
+            mensaje = NS(tool_calls=None, content=texto, refusal=negativa)
+            return NS(choices=[NS(message=mensaje, finish_reason=motivo)])
+
+        borrador = "BORRADOR NO COMPROBADO"
+        inicial = salida(borrador)
+        class Flujo:
+            def __iter__(self):
+                yield NS(type="content.delta", delta=borrador)
+
+            def get_final_completion(self):
+                return inicial
+
+        isla = ("Determina la solución lógica de esta isla. Cada habitante siempre dice la verdad "
+                "o siempre miente. A afirma «Todos somos mentirosos». "
+                "B afirma «Exactamente uno de nosotros dice la verdad». ¿Quién dice la verdad?")
+        deduccion = ("Determina en lógica proposicional si se deduce Q. "
+                     "Premisa 1: si P entonces Q. Premisa 2: P es verdadera.")
+        variables = lambda ids: [{"id": i, "significado": f"{i} es veraz"} for i in ids]
+        a = dict(variables=variables("AB"), premisas=[
+            dict(cita="Todos somos mentirosos", formula="equivale(A,y(no(A),no(B)))"),
+            dict(cita="Exactamente uno de nosotros dice la verdad", formula="equivale(B,xor(A,B))")])
+        b = dict(variables=variables("PQ"), premisas=[
+            dict(cita="si P entonces Q", formula="implica(P,Q)"),
+            dict(cita="P es verdadera", formula="P")], objetivo=dict(cita="se deduce Q", formula="Q"))
+        area = "Determina el área de un rectángulo de 7 por 9 cm."
+        c = dict(datos=["7 por 9 cm"], formula="7*9", supuestos=[], unidad="cm²")
+        for pregunta, propuesta, esperado in (
+                (isla, salida(json.dumps(a)), {"A": False, "B": True}),
+                (deduccion, salida(json.dumps(b)), {"P": True, "Q": True}),
+                (area, salida(json.dumps(c)), "63"),
+                (isla, salida(json.dumps(a).replace("Todos somos mentirosos", "cita inventada")), None),
+                (isla, salida('{"premisas": [], "premisas": []}'), None),
+                (isla, salida("No tengo datos"), None), (isla, salida("...", "length"), None),
+                (isla, salida(json.dumps(a), negativa="No"), None)):
+            for progresivo in (False, True):
+                with self.subTest(q=pregunta, esperado=esperado, flujo=progresivo), \
+                     patch.object(self.aura, "cargar_historial_reciente", return_value=[]), \
+                     patch.object(self.aura, "buscar_recuerdos", return_value=""), \
+                     patch.object(self.aura, "guardar_memorias_automaticas") as memoria, \
+                     patch.object(self.aura, "guardar_en_historial") as historial, \
+                     patch.object(self.aura, "web_search") as web, \
+                     patch.object(self.aura.ai_client.chat.completions, "stream",
+                                  return_value=nullcontext(Flujo())) as flujo, \
+                     patch.object(self.aura.ai_client.chat.completions, "create",
+                                  side_effect=[propuesta] if progresivo else [inicial, propuesta]) as crear:
+                    r = self.chat.post("/chat", headers=self.headers,
+                                       json={"texto": pregunta, "progresivo": progresivo})
+                    r.raise_for_status()
+                    self.assertNotIn(borrador, r.text + str(historial.call_args_list))
+                    self.assertEqual(crear.call_count + flujo.call_count, 2)
+                    original = (flujo.call_args if progresivo else crear.call_args_list[0]).kwargs
+                    self.assertIs(original["parallel_tool_calls"], False)
+                    alternativa = crear.call_args.kwargs
+                    self.assertNotIn("tools", alternativa)
+                    self.assertEqual(alternativa["response_format"], {"type": "json_object"})
+                    self.assertNotIn(borrador, str(alternativa))
+                    self.assertEqual(alternativa["messages"][-1], {"role": "user", "content": pregunta})
+                    web.assert_not_called()
+                    memoria.assert_called_once()
+                    self.assertEqual(historial.call_count, 2)
+                    datos = json.loads(r.text.splitlines()[0]) if progresivo else r.json()
+                    e = datos["verificacion_calculo" if pregunta == area else "verificacion_logica"]
+                    if esperado is None:
+                        self.assertEqual(e["estado"], "sin_verificar")
+                        self.assertNotIn("recuperacion_formato", e)
+                    else:
+                        self.assertEqual(e["recuperacion_formato"], "json_validado")
+                        self.assertEqual(e["resultado_exacto" if pregunta == area else "valores_fijos"], esperado)
+                        if pregunta == deduccion:
+                            self.assertEqual(e["objetivo"]["estado"], "se_deduce")
+
     def test_chat_descarta_respuestas_truncadas(self):
         from contextlib import nullcontext
         mensaje = SimpleNamespace(content='Texto a medias', tool_calls=[])
