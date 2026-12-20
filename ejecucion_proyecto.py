@@ -542,6 +542,17 @@ class Ejecuciones:
             finally:
                 db.execute(f'PRAGMA busy_timeout={int(timeout)}')
 
+    @staticmethod
+    def _comenzar_escritura(db):
+        # Solo reintentar antes de ejecutar el paso: no duplicar su lector ni evidencia.
+        try:
+            db.execute('BEGIN IMMEDIATE')
+        except sqlite3.OperationalError as error:
+            codigo = getattr(error, 'sqlite_errorcode', 0) or 0
+            if (codigo & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            db.execute('BEGIN IMMEDIATE')
+
     def paso(self, eid):
         with self.conectar() as db:
             self._comenzar_escritura(db)
@@ -647,3 +658,4 @@ class Ejecuciones:
                     raise HTTPException(409, 'Decisión incompatible con el estado actual')
                 self._registrar(db, fila, nuevo, fila['siguiente'], accion, {})
         return self.obtener(eid)
+
