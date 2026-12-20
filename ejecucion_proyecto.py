@@ -14,6 +14,10 @@ BLOQUES_VERIFICADOS = frozenset({
     ('codigo', 'compila'), ('dependencias', 'orden_comprobado'), ('formula', 'igualdad_comprobada'),
 })
 ESTADOS_BLOQUE_VERIFICADO = frozenset(estado for _, estado in BLOQUES_VERIFICADOS)
+# Hasta 20 pasos autorizados, con una comprobación y un reintento por paso.
+# Si cambia el estado durante la revisión, el resto queda durable para la
+# siguiente ronda periódica, sin ocupar indefinidamente un trabajador.
+MAX_COMPROBACIONES_POR_RONDA = 40
 
 
 class AlcanceInvalido(ValueError):
@@ -462,6 +466,7 @@ class Ejecuciones:
         indice = fila['siguiente']
         if type(indice) is not int or not 0 <= indice < len(alcance):
             raise AlcanceInvalido('Posición fuera del alcance guardado')
+        indice_original = indice
         # Lee las anticipaciones antes de hacer cualquier comprobación.
         # Un historial ilegible no puede acreditar resultados ni detener otros proyectos.
         anticipados = self._anticipados(db, fila)
@@ -488,7 +493,10 @@ class Ejecuciones:
             ultimo, = db.execute('SELECT evento FROM historial_ejecucion WHERE ejecucion=? AND revision=?',
                                  (fila['id'], fila['revision'])).fetchone()
             if ultimo != 'reintento_pendiente':
-                self._registrar(db, fila, 'activa', indice, 'reintento_pendiente', evidencia)
+                # Si falló la lectura conjunta de pasos acreditados, repetir
+                # todo el lote. Retroceder ahora convertiría la revisión en
+                # una lectura individual y reiniciaría el contador de reintentos.
+                self._registrar(db, fila, 'activa', indice_original, 'reintento_pendiente', evidencia)
                 return
             evidencia['motivo'] = 'registro_ocupado_tras_reintento'
         faltantes = evidencia.get('requisitos_faltantes', [])
@@ -552,8 +560,9 @@ class Ejecuciones:
             return True
 
     def continuar(self, eid):
-        while self.paso(eid):
-            pass
+        for _ in range(MAX_COMPROBACIONES_POR_RONDA):
+            if not self.paso(eid):
+                break
 
     def _comprobar_espera(self, proyecto):
         with self.conectar() as db:
@@ -593,7 +602,9 @@ class Ejecuciones:
         with self.conectar() as db:
             ids = db.execute("SELECT id FROM ejecuciones_proyecto WHERE modo='continuo' AND estado='activa'").fetchall()
         pendientes = [eid for eid, in ids]
-        while pendientes:
+        for _ in range(MAX_COMPROBACIONES_POR_RONDA):
+            if not pendientes:
+                break
             # Una ronda por proyecto deja avanzar a los demás antes de un reintento.
             pendientes = [eid for eid in pendientes if recuperar_una(self.paso, eid)]
 

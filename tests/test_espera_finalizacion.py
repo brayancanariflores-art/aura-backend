@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi import HTTPException
 from ejecucion_proyecto import Ejecuciones
@@ -93,6 +94,68 @@ class EsperaFinalizacion(unittest.TestCase):
         self.estados['a'] = 'completada'
         nuevo.recuperar()
         self.assertEqual(nuevo.obtener('uno')['estado'], 'finalizada')
+
+    def test_reintento_de_lectura_conserva_lote_y_no_reinicia_progreso(self):
+        for persistente in (False, True):
+            with self.subTest(persistente=persistente):
+                # SQLite está accesible para lecturas individuales, no para
+                # el lote de revalidación. Debe repetir el mismo alcance.
+                m = self.motor
+                proyecto = "Ruta " + str(persistente)
+                eid = "lote-" + str(persistente)
+                self.estados.update(a='completada', b='completada')
+                m.verificar = self.verificar
+                m.crear(eid, proyecto, 'hasta_completar', self.alcance)
+                self.assertTrue(m.paso(eid))
+                self.assertEqual(m.obtener(eid)['siguiente'], 1)
+                lotes = []
+                def lector(proyecto_leido, pasos):
+                    lotes.append([p['tarea_id'] for p in pasos])
+                    if proyecto_leido == proyecto and len(pasos) > 1 and (persistente or len(lotes) == 1):
+                        error = sqlite3.OperationalError('database is locked')
+                        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                        raise error
+                    return self.verificar(proyecto_leido, pasos)
+                m.verificar = lector
+                self.assertTrue(m.paso(eid))
+                reintento = m.obtener(eid)
+                self.assertEqual((reintento['estado'], reintento['siguiente']), ('activa', 1))
+                self.assertEqual(reintento['historial'][-1]['evento'], 'reintento_pendiente')
+                self.assertEqual(reintento['evidencias'][-1]['paso'], 1)
+                # La recuperación no vuelve a la lectura individual y no
+                # da por válido el cierre basándose en un registro antiguo.
+                m.recuperar()
+                resultado = m.obtener(eid)
+                self.assertEqual(lotes, [['a', 'b'], ['a', 'b']])
+                if persistente:
+                    self.assertEqual((resultado['estado'], resultado['siguiente']), ('bloqueada', 0))
+                    self.assertEqual(resultado['evidencias'][-1]['motivo'], 'registro_ocupado_tras_reintento')
+                    m.verificar = self.verificar
+                    m.control(eid, 'reanudar', resultado['revision'])
+                    m.recuperar()
+                    resultado = m.obtener(eid)
+                self.assertEqual((resultado['estado'], resultado['siguiente']), ('finalizada', 2))
+                self.assertTrue(resultado['requiere_autorizacion_otro_proyecto'])
+
+    def test_presupuesto_de_ronda_conserva_continuacion_durable(self):
+        m = self.motor
+        self.estados = {t: 'completada' for t in ('a', 'b', 'c', 'd', 'e')}
+        alcance = [{'tarea_id': t, 'estado_afirmado': 'completada'} for t in self.estados]
+        m.crear('uno', 'Ruta', 'hasta_completar', alcance)
+        m.crear('dos', 'Otro', 'hasta_completar', alcance)
+        # Límite reducido solo aquí para comprobar el caso de reanudación
+        # sin multiplicar la cantidad de registros de prueba.
+        with patch('ejecucion_proyecto.MAX_COMPROBACIONES_POR_RONDA', 2):
+            m.continuar('uno')
+            self.assertEqual((m.obtener('uno')['estado'], m.obtener('uno')['siguiente']), ('activa', 2))
+            nuevo = self.conectar()
+            nuevo.recuperar()
+            self.assertEqual((nuevo.obtener('uno')['estado'], nuevo.obtener('uno')['siguiente']), ('activa', 4))
+            self.assertEqual((nuevo.obtener('dos')['estado'], nuevo.obtener('dos')['siguiente']), ('activa', 2))
+            pausa = nuevo.control('dos', 'pausar', nuevo.obtener('dos')['revision'])
+            nuevo.recuperar()
+            self.assertEqual(nuevo.obtener('uno')['estado'], 'finalizada')
+            self.assertEqual(nuevo.obtener('dos'), pausa)
 
     def test_reenvio_no_concede_ni_quita_la_espera(self):
         m = self.motor
