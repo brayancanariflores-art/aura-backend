@@ -2117,6 +2117,48 @@ class ChatPrivado(unittest.TestCase):
                 self.assertEqual(len(self.servicio.entradas), 2)
         self.assertEqual(tareas, self.aura.listar_tareas(None, None))
 
+    def test_chat_y_api_revisan_cierre_actual_sin_cambiar_la_ejecucion(self):
+        carpeta = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(self.aura, 'TASK_DB', str(carpeta / 'tareas.db')))
+        self.enterContext(patch.object(self.aura, 'AGENT_DB', str(carpeta / 'agente.db')))
+        self.aura.inicializar_tareas()
+        motor = self.aura.Ejecuciones(self.aura.agente_db, self.aura.verificar_estados_sqlite)
+        self.enterContext(patch.object(self.aura, 'ejecuciones', motor))
+        proyecto = 'Proyecto Centinela'
+        tareas = [self.aura.guardar_tarea(proyecto, t)['id'] for t in ('Ensayo A', 'Ensayo B')]
+        ajena = self.aura.guardar_tarea('Estrella Azul', 'Ensayo ajeno')['id']
+        eid = str(uuid.uuid4())
+        ruta = '/autonomia/ejecuciones'
+        self.chat.post(ruta, headers=self.headers, json={
+            'proyecto': proyecto, 'modo': 'continuo', 'id_envio': eid, 'confirmar': True,
+            'afirmaciones': [{'tarea_id': t, 'estado_afirmado': 'pendiente'} for t in tareas]
+        }).raise_for_status()
+        historico = motor.obtener(eid)
+        self.assertEqual(historico['estado'], 'finalizada')
+        parametros = {'proyecto': proyecto, 'revisar_cierre': True}
+        self.assertEqual(self.chat.get(ruta, params=parametros).status_code, 401)
+        def leer():
+            r = self.chat.get(ruta, params=parametros, headers=self.headers)
+            r.raise_for_status()
+            return r.json()['ejecucion']['comprobacion_cierre']
+        self.assertEqual(leer()['estado'], 'coincide')
+        self.chat.post('/tareas/' + tareas[0] + '/completar', headers=self.headers).raise_for_status()
+        cierre = leer()
+        self.assertEqual((cierre['estado'], cierre['verificadas'], cierre['total']), ('requiere_revision', 1, 2))
+        self.assertEqual(cierre['verificaciones'][0]['estado_observado'], 'completada')
+        with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo:
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': 'Verificar cierre de ' + proyecto})
+            r.raise_for_status()
+            respuesta = r.json()['respuesta']
+            self.assertIn('1 de 2', respuesta)
+            self.assertIn(tareas[0], respuesta)
+            self.assertIn('requiere revisión', respuesta)
+            self.assertNotIn(ajena, respuesta)
+            modelo.assert_not_called()
+        self.assertEqual(motor.obtener(eid), historico)
+        self.assertIsNone(self.chat.get(ruta, headers=self.headers, params={
+            'proyecto': 'Estrella Azul', 'revisar_cierre': True}).json()['ejecucion'])
+
     def test_ejecucion_continua_verifica_solo_el_alcance_confirmado(self):
         from ejecucion_proyecto import Ejecuciones
         with TemporaryDirectory() as carpeta, patch.object(

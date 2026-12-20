@@ -42,6 +42,45 @@ class EjecucionProyecto(unittest.TestCase):
         with self.assertRaises(HTTPException):
             m.crear('uno', 'Otro', 'continuo', self.alcance)
 
+    def test_cierre_contrasta_estado_actual_sin_reescribir_historial(self):
+        m = self.motor
+        estados = {'ejemplo-a': 'pendiente', 'ejemplo-b': 'completada'}
+        consultas = []
+
+        def verificar(proyecto, afirmaciones):
+            consultas.append((proyecto, [a['tarea_id'] for a in afirmaciones]))
+            return [{**a, 'veredicto': ('verificada' if estados[a['tarea_id']] == a['estado_afirmado']
+                                       else 'contradicha_por_sqlite'),
+                     'evidencia_sqlite': {'id': a['tarea_id'], 'estado': estados[a['tarea_id']]}}
+                    for a in afirmaciones]
+
+        m.verificar = verificar
+        alcance = [*self.alcance, {'tarea_id': 'ejemplo-a', 'estado_afirmado': 'completada'}]
+        m.crear('uno', 'Ruta', 'continuo', alcance)
+        m.paso('uno')
+        m.paso('uno')
+        estados['ejemplo-a'] = 'completada'
+        m.paso('uno')
+        historico = m.obtener('uno')
+        self.assertEqual(historico['estado'], 'finalizada')
+        self.assertNotIn('comprobacion_cierre', historico)
+        cierre = m.ultima_del_proyecto('Ruta', revisar_cierre=True)['comprobacion_cierre']
+        self.assertEqual((cierre['estado'], cierre['total'], cierre['verificadas']), ('coincide', 2, 2))
+        self.assertEqual([e['paso'] for e in cierre['verificaciones']], [2, 3])
+        self.assertEqual(consultas[-1], ('Ruta', ['ejemplo-b', 'ejemplo-a']))
+
+        estados['ejemplo-b'] = 'pendiente'
+        cierre = m.ultima_del_proyecto('Ruta', revisar_cierre=True)['comprobacion_cierre']
+        self.assertEqual((cierre['estado'], cierre['verificadas']), ('requiere_revision', 1))
+        self.assertEqual(cierre['verificaciones'][0]['veredicto'], 'contradicha_por_sqlite')
+        self.assertEqual(m.obtener('uno'), historico)
+        self.assertIsNone(m.ultima_del_proyecto('Otro', revisar_cierre=True))
+
+        m.verificar = lambda p, a: []
+        cierre = m.ultima_del_proyecto('Ruta', revisar_cierre=True)['comprobacion_cierre']
+        self.assertEqual((cierre['estado'], cierre['verificadas']), ('sin_verificar', 0))
+        self.assertEqual(m.obtener('uno'), historico)
+
     def test_recuperacion_continua_tras_contencion_de_escritura(self):
         motor = self.motor
         for eid in ('primero', 'segundo'):

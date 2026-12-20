@@ -73,7 +73,7 @@ class Ejecuciones:
             db.execute('BEGIN')
             return self._detalle(db, self._fila(db, eid))
 
-    def ultima_del_proyecto(self, proyecto, *, revisar_bloqueo=False):
+    def ultima_del_proyecto(self, proyecto, *, revisar_bloqueo=False, revisar_cierre=False):
         with self.conectar() as db:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN')
@@ -84,6 +84,8 @@ class Ejecuciones:
             detalle = self._detalle(db, fila)
             if revisar_bloqueo and fila['estado'] in ('bloqueada', 'espera_requisitos'):
                 detalle['comprobacion_actual'] = self._comprobacion_actual(fila, detalle['pendientes'][0], detalle['pendientes'])
+            if revisar_cierre and fila['estado'] == 'finalizada':
+                detalle['comprobacion_cierre'] = self._comprobacion_cierre(fila, detalle['alcance'])
             return detalle
 
     def comprobacion_para_plan(self, proyecto, mision=''):
@@ -220,24 +222,50 @@ class Ejecuciones:
             self._registrar(db, fila, fila['estado'], fila['siguiente'], 'paso_corregido', detalle)
         return self.obtener(eid)
 
+    def _comprobacion_cierre(self, fila, alcance):
+        """Contrasta las últimas expectativas autorizadas, no los estados intermedios."""
+        ultimas = {p['tarea_id']: (n, p) for n, p in enumerate(alcance, 1)}
+        pasos = sorted(ultimas.values(), key=lambda par: par[0])
+        datos = self._leer_evidencias(fila['proyecto'], [p for _, p in pasos])
+        evidencias = [self._evidencia_paso(fila, p, numero=n, dato=dato)
+                      for (n, p), dato in zip(pasos, datos)]
+        verificadas = sum(e['veredicto'] == 'verificada' for e in evidencias)
+        revision = sum(e['veredicto'] in ('contradicha_por_sqlite', 'sin_registro_en_proyecto')
+                       for e in evidencias)
+        return {'estado': ('requiere_revision' if revision else
+                           'coincide' if pasos and verificadas == len(pasos) else 'sin_verificar'),
+                'total': len(pasos), 'verificadas': verificadas, 'requieren_revision': revision,
+                'sin_verificar': len(pasos) - verificadas - revision,
+                'criterio': 'ultima_afirmacion_por_tarea', 'verificaciones': evidencias}
+
     def _leer_evidencia(self, proyecto, afirmacion, *, consultar=()):
+        return self._leer_evidencias(proyecto, [afirmacion], consultar=consultar)[0]
+
+    def _leer_evidencias(self, proyecto, afirmaciones, *, consultar=()):
+        def fallo(motivo):
+            return [{'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
+                     'motivo': motivo} for _ in afirmaciones]
+
         try:
-            consulta = {**afirmacion, 'consultar_vinculos': consultar} if consultar else afirmacion
-            resultados = self.verificar(proyecto, [consulta])
+            consultas = [{**a, 'consultar_vinculos': consultar} if consultar else a for a in afirmaciones]
+            resultados = self.verificar(proyecto, consultas)
         except sqlite3.Error as error:
             codigo = getattr(error, 'sqlite_errorcode', 0) or 0
             ocupado = (codigo & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
-            return {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
-                    'motivo': 'registro_ocupado' if ocupado else 'error_de_lectura'}
+            return fallo('registro_ocupado' if ocupado else 'error_de_lectura')
         except Exception as error:
             # Un lector defectuoso no debe interrumpir los demás proyectos ni acreditar este paso.
             logger.warning('Fallo del lector de evidencias (%s)', type(error).__name__)
-            return {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
-                    'motivo': 'error_de_lectura'}
+            return fallo('error_de_lectura')
+        if not isinstance(resultados, list) or len(resultados) != len(afirmaciones):
+            return fallo('evidencia_invalida')
+        return [self._validar_evidencia(a, dato) for a, dato in zip(afirmaciones, resultados)]
+
+    @staticmethod
+    def _validar_evidencia(afirmacion, dato):
         invalida = {'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None, 'motivo': 'evidencia_invalida'}
-        if not isinstance(resultados, list) or len(resultados) != 1 or not isinstance(resultados[0], dict):
+        if not isinstance(dato, dict):
             return invalida
-        dato = resultados[0]
         if any(dato.get(k) != v for k, v in afirmacion.items()) or 'evidencia_sqlite' not in dato:
             return invalida
         veredicto = dato.get('veredicto')
