@@ -121,22 +121,30 @@ class CalculoChat(unittest.TestCase):
         historial=[]
         from texto_chat import requiere_busqueda_directa, ejercicio_textual
         from fuentes_chat import pedido_fuentes
-        asignacion=next(n for n in ast.walk(route) if isinstance(n,ast.Assign)
-                        and any(isinstance(t,ast.Name) and t.id=="calculo_local" for t in n.targets))
-        selector=compile(ast.Expression(asignacion.value),"<route-selector>","eval")
+        from verificacion_codigo import pide_artefacto_python
+        from texto_chat import clave
+        def selector(nombre):
+            asignacion=next(n for n in ast.walk(route) if isinstance(n,ast.Assign)
+                            and any(isinstance(t,ast.Name) and t.id==nombre for t in n.targets))
+            return compile(ast.Expression(asignacion.value),"<route-selector>","eval")
         for q, esperado in (
             ("Hoy hay 12 pedidos, 3 entregados. ¿Qué porcentaje representan?",True),
             ("Calcula la probabilidad de dos caras, sin consultar la web.",True),
             ("¿Cuál es la probabilidad de lluvia hoy?",False),
             ("Busca en internet y calcula el porcentaje de inflación actual",False),
             ("Calcula el porcentaje de 3 de 12 y dame fuentes",False),
+            ("Escribe un script Python que calcula el porcentaje de inflación actual",False),
         ):
             env_selector=dict(proyecto_actual=None,proyecto_ambiguo=False,
                               ejercicio_local=ejercicio_textual(q),logica_local=False,
-                              requiere_web=requiere_busqueda_directa(q),
-                              mostrar_fuentes=pedido_fuentes(q)[0],pide_calculo=pide_calculo,pregunta=q)
+                              requiere_busqueda_directa=requiere_busqueda_directa,
+                              pide_artefacto_python=pide_artefacto_python,
+                              normal_pregunta=clave(q),mostrar_fuentes=pedido_fuentes(q)[0],
+                              pide_calculo=pide_calculo,pregunta=q)
             with self.subTest(q=q):
-                self.assertEqual(eval(selector,env_selector),esperado)
+                env_selector["codigo_solicitado"]=eval(selector("codigo_solicitado"),env_selector)
+                env_selector["requiere_web"]=eval(selector("requiere_web"),env_selector)
+                self.assertEqual(eval(selector("calculo_local"),env_selector),esperado)
         pregunta="Calcula el área de un rectángulo de 3 por 4"
         env=dict(logica_local=False,calculo_local=True,pregunta=pregunta,resolver_calculo=resolver_calculo,
                  ejecutar_herramienta_local=ejecutar_herramienta_local, guardar_en_historial=lambda *a: historial.append(a))

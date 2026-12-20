@@ -118,22 +118,13 @@ def recuperar_dos_puntos(fuente, original):
     return fuente, original
 
 
-def pide_python_verificado(texto):
-    """Selecciona un artefacto Python solicitado, no un tema sobre Python.
-
-    La entrada es la pregunta normalizada. Una petición de generar código
-    no requiere que el usuario recuerde añadir «comprueba la sintaxis».
-    No cambia las solicitudes de explicación, múltiples lenguajes ni formatos
-    de salida estrictos, que requieren sus propios contratos.
-    """
+def pide_artefacto_python(texto):
+    """Identifica la creación explícita de un módulo, no un tema sobre Python."""
     inicio = r"^(?:aura )?(?:por favor )?(?:(?:me )?(?:puedes|podrias) |quiero que )?"
     generar = r"(?:escribe|escribeme|escribir|generar?|crear?|implementar?|programar?|desarrollar?|haz|hacer|dame)\b"
     pedido = re.match(inicio + generar, texto)
     idioma = re.search(r"\bpython(?:3)?\b", texto)
     if not pedido or not idioma:
-        return False
-    if re.search(r"\b(?:solo|solamente|unicamente|exclusivamente) (?:el )?(?:codigo|json|texto)\b"
-                 r"|\b(?:sin explicaciones|sin markdown|no (?:compruebes|verifiques|valides))\b", texto):
         return False
     if re.search(r"\b(?:javascript|typescript|java|rust|ruby|php|golang|csharp|"
                  r"varios archivos|multiples archivos|varios modulos|proyecto completo)\b", texto[:idioma.start()]):
@@ -148,6 +139,15 @@ def pide_python_verificado(texto):
     implementacion = (re.match(r"(?:programar?|implementar?|desarrollar?)", pedido.group().split()[-1])
                       and re.search(r"\ben python(?:3)?\b", resto))
     return bool(artefacto or directamente or implementacion)
+
+
+def pide_python_verificado(texto):
+    # Solo una petición de módulo ordinaria adopta el contrato JSON de
+    # compilación. Las salidas estrictas no se reformatean; aun en ese caso
+    # la selección de herramientas conserva la naturaleza de la petición.
+    return pide_artefacto_python(texto) and not re.search(
+        r"\b(?:solo|solamente|unicamente|exclusivamente) (?:el )?(?:codigo|json|texto)\b"
+        r"|\b(?:sin explicaciones|sin markdown|no (?:compruebes|verifiques|valides))\b", texto)
 
 
 def codigo_de_respuesta(respuesta):

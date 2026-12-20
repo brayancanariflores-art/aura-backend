@@ -428,6 +428,20 @@ class ChatPrivado(unittest.TestCase):
                     modelo.assert_called_once()
                     self.assertEqual(modelo.call_args.kwargs["response_format"], {"type": "json_object"})
                     web.assert_not_called()
+        # Un formato estricto conserva el texto del modelo, pero no permite
+        # convertir la descripción del módulo en una búsqueda real.
+        mensaje = SimpleNamespace(content="x = 1", tool_calls=[])
+        cierre = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason="stop")])
+        with patch.object(self.aura.ai_client.chat.completions, "create", return_value=cierre) as modelo, \
+             patch.object(self.aura, "web_search") as web, \
+             patch.object(self.aura, "guardar_memorias_automaticas"):
+            r = self.chat.post("/chat", headers=self.headers, json={
+                "texto": pedidos[1] + " Solo código, sin explicaciones."})
+            r.raise_for_status()
+            self.assertEqual(r.json()["respuesta"], "x = 1")
+            self.assertNotIn("verificacion_codigo", r.json())
+            self.assertNotIn("tools", modelo.call_args.kwargs)
+            web.assert_not_called()
 
     def test_segunda_ronda_solicitada_con_diagnostico_del_compilador(self):
         def respuesta(codigo):
