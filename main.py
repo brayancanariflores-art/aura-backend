@@ -4144,6 +4144,16 @@ def mensaje_de_chat_completo(completion, *, permite_herramientas=False, seleccio
 
 def recuperar_modelo_incompleto(opciones, *, diagnostico=None, sin_llamada=False):
     """Único reintento no progresivo; mantiene herramientas y alcance original."""
+    from calculo_chat import ERROR_CITAS
+    if diagnostico == ERROR_CITAS:
+        from ciclo_herramientas import revisar_citas_calculo
+        try:
+            respuesta = revisar_citas_calculo(opciones, ai_client.chat.completions.create,
+                                               mensaje_de_chat_completo)
+        except (RespuestaModeloIncompleta, APIConnectionError, APIStatusError):
+            return SimpleNamespace(tool_calls=None, content=None)
+        if respuesta is not None:
+            return respuesta
     if sin_llamada:
         from ciclo_herramientas import pedir_argumentos_locales
         try:
@@ -4784,7 +4794,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                         for item in historial)
         consulta_memoria = (pregunta + " " + proyecto_actual) if proyecto_actual else pregunta
         inicio_contexto = monotonic()
-        recuerdos = buscar_recuerdos(consulta_memoria)
+        recuerdos = "" if logica_local or calculo_local else buscar_recuerdos(consulta_memoria)
         registrar_latencia_chat("recuperar_contexto", inicio_contexto)
         if proyecto_actual:
             messages.append({"role": "system", "content":
@@ -4816,6 +4826,11 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 "Ya usaste una fórmula de disponibilidad en esta conversación. En tu propia voz, "
                 "omite esa oferta y sus sinónimos en este turno. Responde a lo nuevo que te acaban "
                 "de decir. Si te piden redactar o citar una frase concreta, respeta ese pedido."})
+        if logica_local or calculo_local:
+            # El contrato requiere enunciados autosuficientes y citas del turno.
+            # El estilo conversacional omite citas y el historial puede aportar
+            # números de otros ejercicios. Ninguno pertenece a esta solicitud.
+            messages = []
         if logica_local:
             messages.append({"role": "system", "content":
                 "Si las condiciones permiten formalizar un ejercicio proposicional, usa resolver_logica "
@@ -4826,7 +4841,9 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 "el servidor indicará que no se pudo verificar."})
         if calculo_local:
             messages.append({"role":"system","content":"Usa resolver_calculo para las operaciones cuantitativas que puedan expresarse en su gramática. "
-                "Cita datos literales y declara supuestos, especialmente el espacio muestral, base de porcentajes y ponderaciones. "
+                "En datos copia fragmentos literales exactos y contiguos de la pregunta, sin etiquetas, "
+                "sin reformular, sin cambiar unidades y sin inventar cifras. Puedes citar cada número completo por separado. "
+                "Declara supuestos, especialmente el espacio muestral, base de porcentajes y ponderaciones. "
                 "Si no hay datos suficientes o no se puede expresar el cálculo, no inventes números."})
         messages.append({"role": "user", "content": pregunta})
 

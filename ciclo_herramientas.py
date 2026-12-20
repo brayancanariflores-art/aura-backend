@@ -8,6 +8,35 @@ from types import SimpleNamespace
 from evidencia_literal import objeto_sin_duplicados
 
 
+def revisar_citas_calculo(opciones, crear, obtener_mensaje):
+    """Nueva fórmula sin historial ni propuesta previa. La fuente solo puede ser el turno."""
+    from calculo_chat import operandos_literales, proponer_con_operandos
+    mensajes = opciones.get("messages", [])
+    if (opciones.get("tool_choice") != {"type": "function", "function": {"name": "resolver_calculo"}}
+            or not mensajes or mensajes[-1].get("role") != "user"):
+        return None
+    citas = operandos_literales(mensajes[-1].get("content"))
+    if not citas:
+        return None
+    instruccion = (
+        "Formula un cálculo autosuficiente. Entrega un objeto JSON con tres campos exactos. "
+        "formula es una expresión matemática sin resolver, supuestos una lista de textos y unidad "
+        "una cadena corta. El servidor cita los números del enunciado. No agregues datos ni otros "
+        "campos. Escribe los operandos originales y las operaciones, nunca el resultado precalculado. "
+        "Se admiten +, -, *, /, **, pi, raiz(x), comb(n,k), perm(n,k), media(...), varianza(...), "
+        "varianza_muestral(...), desviacion(...) y desviacion_muestral(...). "
+        "Si falta información entrega una fórmula vacía. Cifras del enunciado: " + json.dumps(citas))
+    propuesta = obtener_mensaje(crear(
+        model=opciones["model"], response_format={"type": "json_object"},
+        messages=[{"role": "system", "content": instruccion}, mensajes[-1]]))
+    try:
+        argumentos = proponer_con_operandos(propuesta.content, citas)
+    except ValueError:
+        return SimpleNamespace(tool_calls=None, content=None)
+    funcion = SimpleNamespace(name="resolver_calculo", arguments=argumentos)
+    return SimpleNamespace(tool_calls=[SimpleNamespace(function=funcion)], content=None)
+
+
 def pedir_argumentos_locales(opciones, crear, obtener_mensaje):
     """Recupera una propuesta ausente en modo JSON, sin habilitar herramientas.
 

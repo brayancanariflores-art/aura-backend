@@ -263,7 +263,10 @@ def resolver_logica(argumentos, pregunta):
                      else "se_deduce" if verdaderas else "se_refuta")
         contraste = {"estado": veredicto, "verdaderas": verdaderas, "falsas": falsas}
         if compatibles:
-            lineas.append(f"Objetivo: verdadero en {verdaderas} asignaciones compatibles y falso en {falsas}.")
+            lineas.append(f"De las {len(compatibles)} posibilidades compatibles, el objetivo se cumple en {verdaderas} "
+                          f"y es falso en {falsas}." if len(compatibles) > 1 else
+                          "En la única posibilidad compatible, el objetivo es " +
+                          ("verdadero." if verdaderas else "falso."))
             lineas.append({"se_deduce": "Se deduce de las premisas formalizadas.",
                            "se_refuta": "Su negación se deduce de las premisas formalizadas.",
                            "indeterminado": "No se puede decidir con esas premisas."}[veredicto])

@@ -216,6 +216,44 @@ def calcular(formula, *, literales_permitidos=None, pasos=None):
     except (DecimalException, OverflowError, ZeroDivisionError) as exc:
         raise ValueError("resultado fuera del dominio o del límite") from exc
 
+ERROR_CITAS = "faltan citas literales completas del enunciado"
+
+
+def operandos_literales(pregunta):
+    """Solo cifras independientes del turno. Las ambigüedades conservan la ruta habitual."""
+    if not isinstance(pregunta, str) or not 1 <= len(pregunta) <= 250:
+        return None
+    if re.search(r",\d|(?<!\d)\.\d|\d\.\d+\.\d|\d\s*[:/–-]\s*\d", pregunta):
+        return None
+    cifras = list(re.finditer(r"\d+(?:\.\d+)?", pregunta))
+    if not 1 <= len(cifras) <= 12:
+        return None
+    for m in cifras:
+        token = m.group()
+        if (not _LITERAL.fullmatch(token) or re.fullmatch(r"(19|20)\d{2}", token)
+                or re.search(r"\w$", pregunta[:m.start()]) or re.match(r"\w", pregunta[m.end():])
+                or not cita_anclada(token, pregunta)):
+            return None
+    return [m.group() for m in cifras]
+
+
+def proponer_con_operandos(contenido, citas):
+    """Adjunta solo las citas del servidor. resolver_calculo aún valida toda la propuesta."""
+    if not isinstance(contenido, str) or not 1 <= len(contenido) <= 8000:
+        raise ValueError("propuesta fuera de límite")
+    try:
+        propuesta = json.loads(contenido, object_pairs_hook=objeto_sin_duplicados)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("propuesta JSON inválida") from exc
+    if not isinstance(propuesta, dict) or set(propuesta) != {"formula", "unidad", "supuestos"}:
+        raise ValueError("estructura inválida")
+    if (not isinstance(propuesta["formula"], str) or not isinstance(propuesta["unidad"], str)
+            or not isinstance(propuesta["supuestos"], list)
+            or any(not isinstance(d, str) for d in propuesta["supuestos"])):
+        raise ValueError("tipos inválidos")
+    return json.dumps(dict(propuesta, datos=citas), ensure_ascii=False)
+
+
 HERRAMIENTA_CALCULO = {
     "type":"function",
     "function":{
@@ -247,7 +285,7 @@ def resolver_calculo(argumentos, pregunta):
         if not isinstance(d[campo],list) or len(d[campo])>12 or any(not isinstance(i,str) or not 1<=len(i)<=250 for i in d[campo]):
             raise ValueError("datos o supuestos inválidos")
     if not d["datos"] or any(not cita_anclada(i, pregunta) for i in d["datos"]):
-        raise ValueError("faltan citas literales completas del enunciado")
+        raise ValueError(ERROR_CITAS)
     if not isinstance(d["unidad"],str) or len(d["unidad"])>40:
         raise ValueError("unidad inválida")
     pasos=[]
