@@ -7,6 +7,7 @@ import html
 import json
 import re
 import unicodedata
+from fuentes_chat import pide_omitir_busqueda
 
 # Constante matemática, no dato inventado del enunciado.
 _PI = Decimal("3.141592653589793238462643383279502884197")
@@ -21,14 +22,62 @@ _COEFICIENTES = {Fraction(n) for n in (0, 1, 2, 3, 4, 100)}
 def _normal(texto):
     return "".join(c for c in unicodedata.normalize("NFD", texto.casefold()) if not unicodedata.combining(c))
 
+# Separate the requested operation/output from contextual words. A date is
+# not an operand, and an explicitly offline calculation is not a web request.
+_TIPO_CALCULO = r"(?:probabilidad(?:es)?|combinaciones|permutaciones|varianza|desviacion estandar|media ponderada|porcentaje|inflacion|area|perimetro|volumen|hipotenusa)"
+_PEDIDO_CALCULO = re.compile(
+    r"\b(?:calcula[rs]?|determina|cuanto|cuanta|cuantos|cuantas|cual|halla|resuelve|encuentra)\b"
+    r"|\bque\s+" + _TIPO_CALCULO + r"\b"
+)
+_OPERANDO = re.compile(r"(?<![\w])[-+]?\d+(?:[.,]\d+)?(?![\w])")
+
+
+def _premisa_cuantitativa(t):
+    """Recognize supplied quantities, not a year and a request for live data.
+
+    This is a conservative routing signal, not a proof of the interpretation;
+    resolver_calculo still requires literal citations and validates the AST.
+    """
+    # A statement before the question, a conditional premise, or an explicit
+    # numeric data relation provides context for self-contained computations.
+    candidatos = []
+    if "¿" in t and t.index("¿") > 0:
+        candidatos.append(t.split("¿", 1)[0])
+    if re.search(r"\b(?:si|supongamos|dados?|dadas?|con los datos|con los valores)\b", t):
+        candidatos.append(t)
+    if re.search(r"\b(?:calcula|calcular|determina|halla|resuelve)\b", t):
+        candidatos.extend(m.group() for m in re.finditer(
+            r"(?<!\w)\d+(?:[.,]\d+)?\s+(?:de|sobre|por)\s+\d+(?:[.,]\d+)?(?!\w)", t))
+    for datos in candidatos:
+        cantidades = [m.group() for m in _OPERANDO.finditer(datos)]
+        # Bare years are not enough to establish numerical input.
+        cantidades = [v for v in cantidades if not re.fullmatch(r"(?:19|20)\d{2}", v)]
+        if len(cantidades) >= 2:
+            return True
+    return False
+
+
 def pide_calculo(texto):
     t = _normal(texto)
-    # A factual inflation question or other external statistic is not a math exercise.
-    if re.search(r"\binflacion\b", t) and not re.search(r"\b(?:calcula|calcular|determina|halla)\b", t):
+    if not (_PEDIDO_CALCULO.search(t) and re.search(r"\b" + _TIPO_CALCULO + r"\b", t)):
         return False
-    return bool(re.search(r"\b(?:calcula|determina|cuanto|cuanta|cuantos|cuantas|cual|que probabilidad|halla|resuelve|encuentra)\b", t)
-        and re.search(r"\b(?:probabilidad|probabilidades|combinaciones|permutaciones|varianza|desviacion estandar|media ponderada|porcentaje|inflacion|area|perimetro|volumen|hipotenusa)\b", t)
-        and not re.search(r"\b(?:actual|hoy|noticias|internet|web|fuentes|dibuja|diagrama|grafica|programa|codigo)\b", t))
+    # The local numeric tool returns text and evidence, not diagrams or code.
+    if re.search(r"\b(?:dibuja|diagrama|grafica|programa|codigo)\b", t):
+        return False
+    # Explicit source requests are handled first by procesar_chat. An offline
+    # instruction must not disable a compatible local verification tool.
+    offline = pide_omitir_busqueda(texto) or bool(re.search(r"\bsin internet\s*[.!?]*$", t))
+    if re.search(r"\b(?:internet|web|fuentes)\b", t) and not offline:
+        return False
+    # Factual inflation/current-statistics questions stay outside this tool
+    # unless the user actually provides a mathematical premise.
+    if re.search(r"\b(?:actual|hoy|noticias|inflacion)\b", t):
+        return _premisa_cuantitativa(t) or (
+            bool(re.search(r"\binflacion\b", t))
+            and not re.search(r"\b(?:actual|hoy|noticias)\b", t)
+            and bool(re.search(r"\b(?:calcula|calcular|determina|halla)\b", t))
+        )
+    return True
 
 def _numeros_citados(citas):
     datos = set()
