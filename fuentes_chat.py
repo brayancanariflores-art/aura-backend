@@ -10,17 +10,33 @@ _URL = r"(?:https?://|www\.)[^\s<>()\[\]]+(?:\([^\s()]*\)[^\s<>()\[\]]*)*"
 _MARCA = re.compile(r"\[([^\]\n]*)\]\s*\(\s*(" + _URL + r")\s*\)", re.I)
 
 
-_MEDIO_WEB = r"(?:internet|(?:la )?(?:web|red)|en l[ií]nea|fuentes (?:web|externas))"
+# Gramática de una restricción de herramientas, alineada con consulta-web.js
+# (navegador y proxy meteorológico). La negación califica una acción, no
+# la mera mención de un sujeto «sin internet».
+_MEDIO_WEB = r"(?:internet|(?:la )?(?:web|red)|en linea|fuentes? (?:web|externas?))"
+_BUSQUEDA = r"(?:una |ninguna )?busquedas?"
+_ACCION_NEGADA = (
+    r"(?:no (?:quiero que |hace falta que |necesito que )?"
+    r"(?:busques|consultes|navegues|uses|utilices|investigues|accedas|recurras|te conectes|"
+    r"(?:hagas|realices|efectues) " + _BUSQUEDA + r")"
+    r"|(?:sin|evita|no necesitas|no hace falta) "
+    r"(?:buscar|consultar|navegar|usar|utilizar|investigar|acceder|recurrir|conectarte|"
+    r"(?:hacer|realizar|efectuar) " + _BUSQUEDA + r"))"
+)
+_COMPLEMENTO_WEB = (
+    r"(?:(?:nada|informacion(?: actual| externa)?|datos(?: actuales| externos)?|"
+    r"herramientas? de busqueda) )?(?:en |por |a |de )?"
+)
 _SIN_BUSQUEDA = re.compile(
-    r"\b(?:no (?:busques|consultes|navegues|uses|utilices)|"
-    r"sin (?:buscar|consultar|navegar|usar|utilizar)) (?:nada |informaci[oó]n )?(?:en |por )?" + _MEDIO_WEB + r"\b"
-    r"|(?:^|[.,;:!?]\s*|\b(?:responde|contesta|expl[ií]calo|hazlo) )sin internet\b",
-    re.I,
+    r"\b" + _ACCION_NEGADA + " " + _COMPLEMENTO_WEB + _MEDIO_WEB + r"\b"
+    r"|(?:^|[.,;:!?]\s*|\b(?:responde|contesta|explicalo|hazlo) )sin internet\b"
 )
 
 
 def pide_omitir_busqueda(pregunta):
-    return bool(_SIN_BUSQUEDA.search(" ".join(pregunta.split())))
+    normal = "".join(c for c in unicodedata.normalize("NFD", pregunta.casefold())
+                     if not unicodedata.combining(c))
+    return bool(_SIN_BUSQUEDA.search(" ".join(normal.split())))
 
 
 def pedido_fuentes(pregunta):
