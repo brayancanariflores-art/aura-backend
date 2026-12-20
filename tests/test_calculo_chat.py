@@ -121,7 +121,7 @@ class CalculoChat(unittest.TestCase):
         historial=[]
         from texto_chat import requiere_busqueda_directa, ejercicio_textual
         from fuentes_chat import pedido_fuentes
-        from verificacion_codigo import pide_artefacto_python
+        from verificacion_codigo import pide_artefacto_codigo
         from texto_chat import clave
         def selector(nombre):
             asignacion=next(n for n in ast.walk(route) if isinstance(n,ast.Assign)
@@ -134,11 +134,12 @@ class CalculoChat(unittest.TestCase):
             ("Busca en internet y calcula el porcentaje de inflación actual",False),
             ("Calcula el porcentaje de 3 de 12 y dame fuentes",False),
             ("Escribe un script Python que calcula el porcentaje de inflación actual",False),
+            ("Escribe un script JavaScript que calcula el porcentaje de inflación actual",False),
         ):
             env_selector=dict(proyecto_actual=None,proyecto_ambiguo=False,
                               ejercicio_local=ejercicio_textual(q),logica_local=False,
                               requiere_busqueda_directa=requiere_busqueda_directa,
-                              pide_artefacto_python=pide_artefacto_python,
+                              pide_artefacto_codigo=pide_artefacto_codigo,
                               normal_pregunta=clave(q),mostrar_fuentes=pedido_fuentes(q)[0],
                               pide_calculo=pide_calculo,pregunta=q)
             with self.subTest(q=q):

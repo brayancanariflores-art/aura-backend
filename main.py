@@ -90,7 +90,7 @@ from calculo_chat import HERRAMIENTA_CALCULO, pide_calculo, resolver_calculo
 from ciclo_herramientas import ejecutar_herramienta_local
 from texto_chat import (responder_conteo_texto, restriccion_creativa,
                         ejercicio_textual, requiere_busqueda_directa, generar_texto_verificado)
-from verificacion_codigo import generar_python_verificado, pide_artefacto_python, pide_python_verificado, reparar_fragmento, verificar_fragmento
+from verificacion_codigo import generar_python_verificado, pide_artefacto_codigo, formato_codigo_estricto, pide_python_verificado, reparar_fragmento, verificar_fragmento
 from espacio_chat import ancestros_del_paso, borrador_para_vinculo, DiagramaInvalido, evaluar_requisitos, resolver_vinculos, ConflictoDeEnvio, leer_plan_guardado, leer_resultados_guardados, recuperar_espacios, registro_ocupado, estado_del_espacio, espacio_persistente, plan_espacio, resolver_espacio
 from fuentes_chat import SECCION, pedido_fuentes, pide_omitir_busqueda, sin_citas
 from evidencia_literal import objeto_sin_duplicados
@@ -2418,7 +2418,7 @@ def registrar_tarea_natural_verificada(pregunta):
     """
     texto = re.sub(r"^aura[, :]*\s*", "", pregunta.strip(), flags=re.I).strip()
     normal = normalizar_recuerdo(texto)
-    if pide_artefacto_python(normal):
+    if pide_artefacto_codigo(normal):
         return None
     prefijo = re.match(
         r"^(?:autorizo(?:\s+expresamente)?(?:\s+(?:a|que))?|"
@@ -2430,7 +2430,11 @@ def registrar_tarea_natural_verificada(pregunta):
     if not prefijo:
         return None
     resto = prefijo.group(1).strip()
-    if not re.search(r"\b(?:crear|crea|agregar|agrega|registrar|registra|guardar|guarda)\b", resto):
+    # Debe autorizar directamente una tarea, no crear un informe/script
+    # que mencione tareas o una operación dentro de su descripción.
+    if not re.match(
+        r"^(?:crear?|crees|agregar?|agregues|registrar?|registres|guardar?|guardes) "
+        r"(?:(?:una|la|otra) )?(?:nueva )?(?:tarea|actividad)\b", resto):
         return None
     # Negaciones o supuestos sobre la acción principal nunca autorizan escritura.
     if re.search(r"\b(?:supongamos|supone|imagina|hipotetic|simulacion|"
@@ -4325,6 +4329,11 @@ def responder_artefacto_codigo_chat(pregunta, normal_pregunta):
             mensaje = mensaje_de_chat_completo(ai_client.chat.completions.create(
                 model=MODEL, messages=mensajes), permite_herramientas=False)
             resultado = {"respuesta": mensaje.content}
+            if not formato_codigo_estricto(normal_pregunta):
+                # Sin un comprobador específico no hay evidencia de sintaxis.
+                resultado["respuesta"] += "\n\nNo se verificó automáticamente ni se ejecutó el código."
+                resultado["verificacion_codigo"] = {
+                    "estado": "sin_verificar", "ejecutado": False, "lenguaje": "no_comprobado"}
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", resultado["respuesta"])
         # La descripción del programa tampoco es una orden de memoria.
@@ -4439,7 +4448,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             raise HTTPException(422, str(error)) from error
         return {**resultado, 'espacio_proyecto': proyecto}
     normal_pregunta = normalizar_recuerdo(pregunta)
-    codigo_solicitado = pide_artefacto_python(normal_pregunta)
+    codigo_solicitado = pide_artefacto_codigo(normal_pregunta)
     if codigo_solicitado:
         return responder_artefacto_codigo_chat(pregunta, normal_pregunta)
     espacio = resolver_espacio(entrada_espacio)
