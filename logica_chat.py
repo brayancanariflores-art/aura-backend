@@ -9,6 +9,7 @@ import itertools
 import json
 import re
 import unicodedata
+from evidencia_literal import cita_anclada, objeto_sin_duplicados
 
 _MAX_VARIABLES = 8
 _MAX_PREMISAS = 12
@@ -25,7 +26,7 @@ HERRAMIENTA_LOGICA = {
         "description": (
             "Comprueba exhaustivamente un problema proposicional autosuficiente. "
             "Declara hasta 8 variables booleanas. Formaliza TODAS las condiciones "
-            "pertinentes, con una cita literal del enunciado para cada premisa; no inventes "
+            "pertinentes, con una cita literal completa del enunciado para cada premisa; no inventes "
             "datos ni fijes como premisa la conclusión que se quiere demostrar. "
             "En las fórmulas usa identificadores, verdadero, falso y únicamente "
             "no(X), y(X,Y), o(X,Y), xor(X,Y), implica(X,Y), equivale(X,Y). "
@@ -90,15 +91,6 @@ def pide_logica_proposicional(texto):
                 and re.search(r"\b(?:mient\w*|mentiros\w*|fals\w*)\b", t)
                 and re.search(r"\b(?:afirma\w*|dice\w*|declara\w*|asegura\w*|sostiene\w*)\b", t)
                 and re.search(r"\?|\b(?:determina|resuelve|deduce|comprueba|identifica|quien|quienes)\b", t))
-
-
-def _sin_duplicados(pares):
-    objeto = {}
-    for k, v in pares:
-        if k in objeto:
-            raise ValueError("argumento duplicado")
-        objeto[k] = v
-    return objeto
 
 
 def _texto(valor, limite):
@@ -186,7 +178,7 @@ def resolver_logica(argumentos, pregunta):
     if not isinstance(argumentos, str) or not 1 <= len(argumentos) <= 10000:
         raise ValueError("argumentos fuera del límite")
     try:
-        datos = json.loads(argumentos, object_pairs_hook=_sin_duplicados)
+        datos = json.loads(argumentos, object_pairs_hook=objeto_sin_duplicados)
     except (ValueError, TypeError, RecursionError) as exc:
         raise ValueError("argumentos JSON inválidos") from exc
     if (not isinstance(datos, dict)
@@ -211,8 +203,8 @@ def resolver_logica(argumentos, pregunta):
         if not isinstance(p, dict) or set(p) != {"cita", "formula"}:
             raise ValueError("proposición inválida")
         cita = _texto(p["cita"], 500)
-        if cita not in origen:
-            raise ValueError("una proposición no cita literalmente el enunciado")
+        if not cita_anclada(cita, origen):
+            raise ValueError("una proposición no cita un fragmento literal completo del enunciado")
         return cita, _formula(p["formula"], nombres)
 
     modelos = [interpretar(p) for p in premisas]
