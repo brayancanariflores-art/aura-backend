@@ -84,30 +84,94 @@ def pide_calculo(texto):
         )
     return True
 
-def _numeros_citados(citas):
+# Los tramos se recorren completos antes de decidir su interpretación:
+# 12,75 no contiene los operandos 12 y 75; 37e-2 tampoco contiene 37 o 2.
+_CIFRA_CITADA = re.compile(r"(?:(?<!\w)[+−-])?[0-9]+(?:[.,][0-9]+)*(?:[eE][+-]?[0-9]+)?")
+_LISTA_EXPLICITA = re.compile(
+    r"\[\s*[+−-]?[0-9]+(?:\.[0-9]+)?(?:\s*,\s*[+−-]?[0-9]+(?:\.[0-9]+)?)+\s*\]")
+_FORMATO_AMBIGUO = re.compile(r"[1-9][0-9]{0,2}[.,][0-9]{3}")
+_ENTORNO_LISTA = re.compile(
+    r"\b(?:lista|valores|datos|media|promedio|varianza|desviacion|mediana|observaciones|numeros)\b")
+FORMATO_CIFRAS = (
+    "No separes una cifra decimal, agrupada ni en notación científica en operandos; conserva su signo. "
+    "Cita la lista completa con sus corchetes si la coma separa elementos. "
+    "Para una sola coma o punto seguida de tres cifras que admita dos convenciones, "
+    "incluye en supuestos esa cifra literal y 'separador decimal' o 'separador de millares'. "
+    "Usa su valor completo en notación decimal dentro de la fórmula, sin exponentes ni millares.")
+
+
+def _convencion_literal(literal, supuestos):
+    convenciones = set()
+    for supuesto in supuestos:
+        if not cita_anclada(literal, supuesto):
+            continue
+        texto = _normal(supuesto)
+        if re.search(r"\bseparador decimal\b", texto):
+            convenciones.add("decimal")
+        if re.search(r"\bseparador (?:de )?(?:millares|miles)\b", texto):
+            convenciones.add("millares")
+    if len(convenciones) != 1:
+        raise ValueError("una cifra con tres decimales o millares es ambigua; indica en supuestos "
+                         "la cifra completa y separador decimal o separador de millares")
+    return convenciones.pop()
+
+
+def _valor_citado(literal, supuestos, contexto_lista):
+    """Devuelve valores exactos de un tramo numérico; no de sus recortes."""
+    signo = -1 if literal.startswith(("-", "−")) else 1
+    partes_exponente = re.split(r"[eE]", literal.lstrip("+−-"))
+    mantisa = partes_exponente[0]
+    partes = re.split(r"[.,]", mantisa)
+    if any(len(p) > 30 for p in partes):
+        return set()
+    potencia = 0
+    if len(partes_exponente) == 2:
+        exponente = partes_exponente[1]
+        if not re.fullmatch(r"[+-]?[0-9]{1,2}", exponente) or abs(int(exponente)) > 60:
+            return set()
+        potencia = int(exponente)
+        # En notación científica el separador único es decimal.
+        if len(partes) > 2:
+            return set()
+        valor = Fraction(mantisa.replace(",", "."))
+    elif re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]+", mantisa):
+        valor = Fraction(mantisa.replace(".", "").replace(",", "."))
+    elif re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]+", mantisa):
+        valor = Fraction(mantisa.replace(",", ""))
+    elif _FORMATO_AMBIGUO.fullmatch(mantisa):
+        valor = Fraction("".join(partes) if _convencion_literal(literal, supuestos) == "millares"
+                         else mantisa.replace(",", "."))
+    elif len(partes) <= 2:
+        valor = Fraction(mantisa.replace(",", "."))
+    elif re.fullmatch(r"[0-9]{1,3}(?:([.,])[0-9]{3})(?:\1[0-9]{3})+", mantisa):
+        valor = Fraction("".join(partes))
+    elif "." not in mantisa and contexto_lista and literal[0].isdigit():
+        # Más de dos elementos sin espacios solo se aceptan cuando el
+        # enunciado pide una lista/estadística y no es un agrupamiento válido.
+        return {signo * Fraction(p) for p in partes}
+    else:
+        return set()
+    return {signo * valor * Fraction(10) ** potencia}
+
+
+def _numeros_citados(citas, supuestos, pregunta):
     datos = set()
+    contexto_lista = bool(_ENTORNO_LISTA.search(_normal(pregunta)))
     for cita in citas:
-        # Leer la secuencia numérica completa antes de interpretarla. No
-        # extraer operandos de trozos de un número con separadores de millares.
-        for m in re.finditer(r"(?<!\w)[0-9]+(?:[.,][0-9]+)*(?![0-9])", cita):
-            literal = m.group()
-            partes = re.split(r"[.,]", literal)
-            if any(len(p) > 30 for p in partes):
+        # Un literal de lista delimitada tiene gramática propia: las comas
+        # separan elementos y el punto decimal no es un agrupamiento.
+        tramos_lista = []
+        for lista in _LISTA_EXPLICITA.finditer(cita):
+            valores = re.findall(r"[+−-]?[0-9]+(?:\.[0-9]+)?", lista.group())
+            if all(_LITERAL.fullmatch(v.lstrip("+−-")) for v in valores):
+                datos.update(Fraction(v.replace("−", "-")) for v in valores)
+            tramos_lista.append(lista.span())
+        for m in _CIFRA_CITADA.finditer(cita):
+            if any(a <= m.start() < b for a, b in tramos_lista):
                 continue
-            if re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]+", literal):
-                datos.add(Fraction(literal.replace(".", "").replace(",", ".")))
-            elif re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]+", literal):
-                datos.add(Fraction(literal.replace(",", "")))
-            elif len(partes) <= 2:
-                # La coma puede ser decimal o separar una lista; se mantiene
-                # la ambigüedad semántica explícita del resultado.
-                datos.add(Fraction(literal.replace(",", ".")))
-                if "," in literal:
-                    datos.update(Fraction(p) for p in partes)
-            elif re.fullmatch(r"[0-9]{1,3}(?:([.,])[0-9]{3})(?:\1[0-9]{3})+", literal):
-                datos.add(Fraction("".join(partes)))
-            elif "." not in literal:
-                datos.update(Fraction(p) for p in partes)
+            if m.start() and (cita[m.start()-1].isalnum() or cita[m.start()-1] == "_"):
+                continue
+            datos.update(_valor_citado(m.group(), supuestos, contexto_lista))
         datos.update(Fraction(_NUMEROS[m]) for m in re.findall(r"[^\W\d_]+", _normal(cita)) if m in _NUMEROS)
     return datos
 
@@ -177,6 +241,15 @@ def calcular(formula, *, literales_permitidos=None, pasos=None):
         if isinstance(n, ast.Name) and n.id == "pi":
             return _PI
         if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+            # Una cifra negativa citada es el dato completo: no requiere citar
+            # también su magnitud positiva. La negación de una expresión sigue
+            # funcionando cuando sus operandos positivos sí están fundamentados.
+            if literales_permitidos is not None and isinstance(n.operand, ast.Constant):
+                literal = ast.get_source_segment(formula, n.operand)
+                if literal and _LITERAL.fullmatch(literal):
+                    firmado = Fraction(literal) * (-1 if isinstance(n.op, ast.USub) else 1)
+                    if firmado in literales_permitidos:
+                        return limite(firmado)
             v = leer(n.operand, nivel+1)
             return -v if isinstance(n.op, ast.USub) else v
         if isinstance(n, ast.BinOp):
@@ -225,12 +298,12 @@ def operandos_literales(pregunta):
         return None
     if re.search(r",\d|(?<!\d)\.\d|\d\.\d+\.\d|\d\s*[:/–-]\s*\d", pregunta):
         return None
-    cifras = list(re.finditer(r"\d+(?:\.\d+)?", pregunta))
+    cifras = list(re.finditer(r"(?:(?<!\w)[+−-])?\d+(?:\.\d+)?", pregunta))
     if not 1 <= len(cifras) <= 12:
         return None
     for m in cifras:
         token = m.group()
-        if (not _LITERAL.fullmatch(token) or re.fullmatch(r"(19|20)\d{2}", token)
+        if (not _LITERAL.fullmatch(token.lstrip("+−-")) or re.fullmatch(r"(19|20)\d{2}", token)
                 or re.search(r"\w$", pregunta[:m.start()]) or re.match(r"\w", pregunta[m.end():])
                 or not cita_anclada(token, pregunta)):
             return None
@@ -263,7 +336,7 @@ HERRAMIENTA_CALCULO = {
             "desviacion(...), desviacion_muestral(...), raiz(x), pi. Usa los números literales del enunciado, "
             "cita cada dato completo, sin recortar números o palabras, y escribe operaciones derivadas "
             "explícitas en vez de sus resultados intermedios. "
-            "Los coeficientes convencionales 0,1,2,3,4,100 también se permiten. "
+            + FORMATO_CIFRAS + " Los coeficientes convencionales 0,1,2,3,4,100 también se permiten. "
             "Si faltan datos o el modelo no cabe, envía fórmula vacía en lugar de inventarla.",
         "parameters":{"type":"object","properties":{
             "formula":{"type":"string"},
@@ -289,7 +362,7 @@ def resolver_calculo(argumentos, pregunta):
     if not isinstance(d["unidad"],str) or len(d["unidad"])>40:
         raise ValueError("unidad inválida")
     pasos=[]
-    v=calcular(d["formula"], literales_permitidos=_numeros_citados(d["datos"]) | _COEFICIENTES, pasos=pasos)
+    v=calcular(d["formula"], literales_permitidos=_numeros_citados(d["datos"], d["supuestos"], pregunta) | _COEFICIENTES, pasos=pasos)
     seguro=lambda x: html.escape(x).replace("\n"," ").replace("`","")
     respuesta="**Cálculo local del modelo propuesto**\n\nDatos citados: "+ "; ".join(map(seguro,d["datos"]))
     if d["supuestos"]: respuesta+="\n\nSupuestos de la interpretación: "+"; ".join(map(seguro,d["supuestos"]))

@@ -6,8 +6,9 @@ import re
 import unicodedata
 
 # Las cifras separadas por coma o punto sin espacios se tratan como un único
-# tramo al comprobar los límites. No se puede citar solo la parte de un decimal.
-_TRAMO_NUMERICO = re.compile(r"[0-9]+(?:[.,][0-9]+)*")
+# tramo al comprobar los límites, incluidos los exponentes. No se puede
+# citar solo la parte de un decimal, de un millar o de una potencia de diez.
+_TRAMO_NUMERICO = re.compile(r"(?:(?<!\w)[+−-])?[0-9]+(?:[.,][0-9]+)*(?:[eE][+-]?[0-9]+)?")
 
 
 def _parte_de_palabra(c):

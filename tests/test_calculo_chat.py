@@ -100,6 +100,50 @@ class CalculoChat(unittest.TestCase):
         args = {"formula":"media(11,13,19)", "datos":["11,13,19"], "supuestos":[], "unidad":""}
         self.assertEqual(resolver_calculo(json.dumps(args),q2)["verificacion_calculo"]["resultado_exacto"],"43/3")
 
+    def test_evidencia_numerica_respeta_cifras_completas_y_convencion(self):
+        import json
+        from calculo_chat import resolver_calculo
+        def resolver(cifras, formula, supuestos=(), citas=None):
+            pregunta = f"Calcula la suma usando {cifras} y 17."
+            return resolver_calculo(json.dumps(dict(formula=formula, datos=citas or [cifras, "17"],
+                supuestos=list(supuestos), unidad="")), pregunta)["verificacion_calculo"]
+        for cifras, formula, total in (
+            ("12,75", "12.75+17", "119/4"),
+            ("83,42", "83.42+17", "5021/50"),
+            ("37e-2", "0.37+17", "1737/100"),
+            ("-23", "-23+17", "-6"),
+            ("−29", "-29+17", "-12"),
+            ("0.123", "0.123+17", "17123/1000"),
+            ("[-19,13]", "media(-19,13)+17", "14"),
+            ("[17,23]", "media(17,23)+17", "37"),
+            ("1.234.567", "1234567+17", "1234584"),
+        ):
+            with self.subTest(cifras=cifras):
+                evidencia = resolver(cifras, formula)
+                self.assertEqual(evidencia["resultado_exacto"], total)
+                self.assertFalse(evidencia["interpretacion_verificada"])
+        for cifras, formula in (
+            ("12,75", "75+17"), ("83,42", "83+42+17"),
+            ("37e-29", "37+17"), ("37e-29", "29+17"),
+            ("−29", "29+17"), ("A12,75", "75+17"),
+        ):
+            with self.subTest(cifras=cifras, formula=formula), self.assertRaises(ValueError):
+                resolver(cifras, formula)
+        for cifras, recorte in (("12,75", "75"), ("37e-29", "29"), ("-23", "23")):
+            with self.subTest(cifras=cifras), self.assertRaisesRegex(ValueError, "citas"):
+                resolver(cifras, recorte + "+17", citas=[recorte, "17"])
+        for literal in ("1,234", "1.234"):
+            with self.subTest(literal=literal):
+                with self.assertRaisesRegex(ValueError, "ambigua"):
+                    resolver(literal, "1234+17")
+                self.assertEqual(resolver(literal, "1234+17",
+                    [literal + ": separador de millares"])["resultado_exacto"], "1251")
+                self.assertEqual(resolver(literal, "1.234+17",
+                    [literal + ": separador decimal"])["resultado_exacto"], "9117/500")
+                with self.assertRaisesRegex(ValueError, "ambigua"):
+                    resolver(literal, "1234+17",
+                        [literal + ": separador de millares", literal + ": separador decimal"])
+
     def test_raiz_aproximada_no_se_presenta_como_exacta(self):
         import json
         from calculo_chat import resolver_calculo
