@@ -440,6 +440,7 @@ class EjecucionProyecto(unittest.TestCase):
         pasos = [dict(tarea_id=t, estado_afirmado='completada', diagrama=ref)
                  for t in ('en_espera', 'publicacion', 'revision')]
         verificar = self.motor.verificar
+        revision_falla = False
 
         def lector(proyecto, afirmaciones):
             paso, = afirmaciones
@@ -447,6 +448,9 @@ class EjecucionProyecto(unittest.TestCase):
                 return [{**paso, 'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
                          'motivo': 'requisitos_pendientes',
                          'requisitos_faltantes': [{'tarea_id': 'insumo', 'estado': 'pendiente'}]}]
+            if paso['tarea_id'] == 'revision' and revision_falla:
+                return [{**paso, 'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
+                         'motivo': 'error_de_lectura'}]
             resultado = verificar(proyecto, afirmaciones)
             resultado[0]['tareas_previas'] = ['revision'] if paso['tarea_id'] == 'publicacion' else []
             return resultado
@@ -460,6 +464,78 @@ class EjecucionProyecto(unittest.TestCase):
         final = self.motor.obtener('uno')
         self.assertEqual(final['estado'], 'espera_requisitos')
         self.assertEqual([e['tarea_id'] for e in final['evidencias']], ['en_espera', 'revision', 'publicacion'])
+        self.assertEqual(final['pendientes_revalidacion'], [2, 3])
+
+        # La publicación sigue físicamente completada, pero su requisito
+        # autorizado ya no tiene evidencia. Retirar ambas anticipaciones.
+        revision_falla = True
+        self.motor.recuperar()
+        actual = self.motor.obtener('uno')
+        self.assertEqual(actual['pendientes_revalidacion'], [])
+        self.assertEqual(actual['siguiente'], 0)
+        retiradas = [e['detalle'] for e in actual['historial']
+                     if e['evento'] == 'anticipacion_invalidada']
+        self.assertEqual([e['paso'] for e in retiradas], [3, 2])
+        self.assertEqual(retiradas[1]['evidencia_actual']['motivo'],
+                         'requisito_autorizado_sin_verificar')
+
+    def test_requisito_anticipado_no_autoriza_otro_paso_si_su_evidencia_cambia(self):
+        ref = {'revision': 'ejemplo', 'bloque': 1}
+        pasos = [dict(tarea_id=t, estado_afirmado=e, diagrama=ref) for t, e in (
+            ('bloqueada', 'completada'), ('publicacion', 'completada'),
+            ('revision', 'pendiente'), ('independiente', 'completada'))]
+        fuente = self.db.with_name('estados-prueba.db')
+        with sqlite3.connect(fuente) as db:
+            db.execute('CREATE TABLE tareas(id TEXT PRIMARY KEY, estado TEXT)')
+            db.executemany('INSERT INTO tareas VALUES (?,?)', [
+                ('insumo','pendiente'), ('bloqueada','completada'),
+                ('publicacion','completada'), ('revision','pendiente'),
+                ('independiente','completada')])
+
+        def lector(proyecto, afirmaciones):
+            self.assertEqual(proyecto, 'Ruta')
+            paso, = afirmaciones
+            tid = paso['tarea_id']
+            with sqlite3.connect(fuente) as db:
+                estados = dict(db.execute('SELECT id,estado FROM tareas'))
+            previas = {'bloqueada': ['insumo'], 'publicacion': ['revision']}.get(tid, [])
+            faltantes = [{'tarea_id': t, 'estado': estados[t]} for t in previas
+                         if estados[t] != 'completada']
+            if faltantes:
+                return [{**paso, 'veredicto': 'registro_no_disponible', 'evidencia_sqlite': None,
+                         'motivo': 'requisitos_pendientes', 'requisitos_faltantes': faltantes}]
+            actual = estados[tid]
+            return [{**paso, 'evidencia_sqlite': {'id': tid, 'estado': actual},
+                     'veredicto': 'verificada' if actual == paso['estado_afirmado'] else 'contradicha_por_sqlite',
+                     'tareas_previas': previas}]
+
+        motor = self.motor
+        motor.verificar = lector
+        motor.crear('uno', 'Ruta', 'continuo', pasos)
+        motor.recuperar()
+        espera = motor.obtener('uno')
+        self.assertEqual(espera['pendientes_revalidacion'], [3, 4])
+
+        # Se satisface la dependencia física de publicación, pero el paso
+        # autorizado revisión=pendiente ha dejado de coincidir con la fuente.
+        with sqlite3.connect(fuente) as db:
+            db.execute("UPDATE tareas SET estado='completada' WHERE id='revision'")
+        motor = Ejecuciones(motor.conectar, lector)
+        motor.recuperar()
+        actual = motor.obtener('uno')
+        self.assertEqual(actual['estado'], 'espera_requisitos')
+        self.assertEqual(actual['siguiente'], 0)
+        self.assertEqual(actual['pendientes_revalidacion'], [4])
+        self.assertEqual([p['tarea_id'] for p in actual['pendientes']],
+                         ['bloqueada', 'publicacion', 'revision'])
+        invalidaciones = [e['detalle'] for e in actual['historial']
+                          if e['evento'] == 'anticipacion_invalidada']
+        self.assertEqual(len(invalidaciones), 1)
+        self.assertEqual(invalidaciones[0]['paso'], 3)
+        self.assertEqual(invalidaciones[0]['evidencia_actual']['veredicto'], 'contradicha_por_sqlite')
+        self.assertNotIn('publicacion', [e['tarea_id'] for e in actual['evidencias']])
+        motor.recuperar()
+        self.assertEqual(motor.obtener('uno'), actual)
 
     def test_anticipacion_no_acredita_un_estado_que_cambio_durante_espera(self):
         ref = {'revision': 'ejemplo', 'bloque': 1}

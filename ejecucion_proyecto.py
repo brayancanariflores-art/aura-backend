@@ -256,13 +256,18 @@ class Ejecuciones:
                 return invalida
         return dato if veredicto == esperado else invalida
 
+    @staticmethod
+    def _dependencias_validas(previas):
+        return (isinstance(previas, list)
+                and all(isinstance(t, str) and t.strip() for t in previas))
+
     def _evidencia_paso(self, fila, afirmacion, numero=None, pendientes=None, *, dato=None):
         if dato is None:
             dato = self._leer_evidencia(fila['proyecto'], afirmacion)
         if pendientes and dato['veredicto'] == 'verificada':
             # Para adelantar un paso, el lector debe acreditar sus dependencias.
             previas = dato.get('tareas_previas')
-            if not isinstance(previas, list) or not all(isinstance(t, str) and t.strip() for t in previas):
+            if not self._dependencias_validas(previas):
                 return None
             if pendientes.intersection(previas):
                 return None
@@ -302,17 +307,69 @@ class Ejecuciones:
             ORDER BY revision""", (fila['id'],))
         return self._anticipados_vigentes((evento, json.loads(detalle)) for evento, detalle in filas)
 
+    def _revalidar_anticipados_en_espera(self, db, fila, alcance, anticipados):
+        """Una evidencia anticipada no es un permiso para acreditar dependientes.
+
+        Contrasta cada anticipación pendiente una vez en esta ronda, sin
+        aumentar el progreso secuencial ni reescribir la evidencia histórica.
+        Si pierde vigencia, también retira las anticipaciones que dependían
+        de ese paso autorizado. La lectura sigue siendo local y acotada.
+        """
+        indice = fila['siguiente']
+        vigentes = {n for n in anticipados if n > indice}
+        retirados = set()
+        comprobaciones = {}
+
+        def invalidar(numero, evidencia):
+            nonlocal fila
+            self._registrar(db, fila, fila['estado'], indice, 'anticipacion_invalidada',
+                            {'paso': numero, 'evidencia_actual': evidencia})
+            fila = self._fila(db, fila['id'])
+            vigentes.remove(numero)
+            retirados.add(numero)
+
+        for numero in sorted(vigentes):
+            paso = alcance[numero - 1]
+            dato = self._leer_evidencia(fila['proyecto'], paso)
+            evidencia = self._evidencia_paso(fila, paso, numero, dato=dato)
+            previas = dato.get('tareas_previas')
+            if evidencia['veredicto'] != 'verificada':
+                invalidar(numero, evidencia)
+            elif not self._dependencias_validas(previas):
+                invalidar(numero, {**evidencia, 'veredicto': 'registro_no_disponible',
+                                   'motivo': 'dependencias_no_verificadas'})
+            else:
+                comprobaciones[numero] = (evidencia, set(previas))
+
+        # Un requisito autorizado puede dejar de ser válido aun cuando su
+        # estado físico permita ejecutar el dependiente. No confundir ambos.
+        while vigentes:
+            pendientes = {p['tarea_id'] for n, p in enumerate(alcance, 1)
+                          if n > indice and n not in vigentes}
+            invalidadas = [(n, comprobaciones[n][1].intersection(pendientes))
+                           for n in sorted(vigentes)]
+            invalidadas = [(n, faltantes) for n, faltantes in invalidadas if faltantes]
+            if not invalidadas:
+                break
+            for numero, faltantes in invalidadas:
+                evidencia = comprobaciones[numero][0]
+                invalidar(numero, {**evidencia, 'veredicto': 'registro_no_disponible',
+                                   'motivo': 'requisito_autorizado_sin_verificar',
+                                   'tareas_previas_sin_validar': sorted(faltantes)})
+        return fila, vigentes, retirados
+
     def _revisar_independientes(self, db, fila, alcance):
         indice = fila['siguiente']
         diagrama = alcance[indice].get('diagrama')
         if not diagrama:
             return
         anticipados = self._anticipados(db, fila)
+        fila, anticipados, retirados = self._revalidar_anticipados_en_espera(db, fila, alcance, anticipados)
         # El alcance conserva el orden solicitado, que puede diferir del orden de dependencias.
         pendientes = {n: paso['tarea_id'] for n, paso in enumerate(alcance, 1)
                       if n > indice and n not in anticipados}
         for numero, paso in enumerate(alcance[indice + 1:], indice + 2):
-            if numero not in pendientes or paso.get('diagrama') != diagrama:
+            if numero not in pendientes or numero in retirados or paso.get('diagrama') != diagrama:
                 continue
             if any(n < numero and tarea == paso['tarea_id'] for n, tarea in pendientes.items()):
                 continue
