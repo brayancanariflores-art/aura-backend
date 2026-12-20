@@ -144,6 +144,18 @@ class CalculoChat(unittest.TestCase):
                     resolver(literal, "1234+17",
                         [literal + ": separador de millares", literal + ": separador decimal"])
 
+    def test_recuperacion_usa_tramos_completos_sin_resolver_ambiguedades(self):
+        from calculo_chat import operandos_literales
+        for pregunta, esperado in (
+            ("Calcula el porcentaje de 37e-2 sobre 1,48.", ["37e-2", "1,48"]),
+            ("Calcula el porcentaje de -83,42 sobre 166,84.", ["-83,42", "166,84"]),
+            ("Calcula 1,234 de 17.", None), ("Calcula [11,13] y 17.", None),
+            ("Calcula 2026-12-20 y 17.", None), ("Calcula A12,75 y 17.", None),
+            ("Calcula 37e99 y 17.", None),
+        ):
+            with self.subTest(pregunta=pregunta):
+                self.assertEqual(operandos_literales(pregunta), esperado)
+
     def test_raiz_aproximada_no_se_presenta_como_exacta(self):
         import json
         from calculo_chat import resolver_calculo
