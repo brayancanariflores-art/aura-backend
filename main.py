@@ -4156,8 +4156,33 @@ def mensaje_de_chat_completo(completion, *, permite_herramientas=False, seleccio
 
 def recuperar_modelo_incompleto(opciones, *, diagnostico=None, sin_llamada=False):
     """Único reintento no progresivo; mantiene herramientas y alcance original."""
+    def proponer():
+        from calculo_chat import ERROR_CITAS
+        if diagnostico == ERROR_CITAS:
+            from ciclo_herramientas import revisar_citas_calculo
+            respuesta = revisar_citas_calculo(opciones, ai_client.chat.completions.create,
+                                               mensaje_de_chat_completo)
+            if respuesta is not None:
+                return respuesta
+        if sin_llamada:
+            from ciclo_herramientas import pedir_argumentos_locales
+            return pedir_argumentos_locales(opciones, ai_client.chat.completions.create,
+                                             mensaje_de_chat_completo)
+        instrucciones = ("La respuesta anterior no terminó. Emite únicamente la llamada "
+                         "a la herramienta solicitada, con argumentos completos y sin texto adicional.")
+        if diagnostico is not None:
+            instrucciones = ("El verificador local rechazó la propuesta anterior. Diagnóstico: "
+                             + diagnostico + ". Revisa las citas, datos y gramática del contrato original. "
+                             "Emite solo una nueva llamada a la misma herramienta. No inventes datos "
+                             "ni cambies los límites. Si no es verificable, usa la abstención indicada.")
+        reintento = dict(opciones)
+        reintento["messages"] = list(opciones.get("messages", [])) + [{
+            "role": "system", "content": instrucciones}]
+        return mensaje_de_chat_completo(ai_client.chat.completions.create(**reintento),
+                                        permite_herramientas=True, seleccion=opciones.get("tool_choice"))
+
     try:
-        return _recuperar_propuesta_local(opciones, diagnostico=diagnostico, sin_llamada=sin_llamada)
+        return proponer()
     except RespuestaModeloIncompleta:
         # El finalizador produce un diagnóstico explícito sin inventar resultados.
         return SimpleNamespace(tool_calls=None, content=None)
@@ -4167,32 +4192,6 @@ def recuperar_modelo_incompleto(opciones, *, diagnostico=None, sin_llamada=False
         # público y el turno para que el cliente pueda reintentar.
         estado, codigo, mensaje = diagnostico_proveedor_chat(error)
         raise RecuperacionModeloInterrumpida(estado, codigo, mensaje, diagnostico) from None
-
-
-def _recuperar_propuesta_local(opciones, *, diagnostico, sin_llamada):
-    from calculo_chat import ERROR_CITAS
-    if diagnostico == ERROR_CITAS:
-        from ciclo_herramientas import revisar_citas_calculo
-        respuesta = revisar_citas_calculo(opciones, ai_client.chat.completions.create,
-                                           mensaje_de_chat_completo)
-        if respuesta is not None:
-            return respuesta
-    if sin_llamada:
-        from ciclo_herramientas import pedir_argumentos_locales
-        return pedir_argumentos_locales(opciones, ai_client.chat.completions.create,
-                                         mensaje_de_chat_completo)
-    instrucciones = ("La respuesta anterior no terminó. Emite únicamente la llamada "
-                     "a la herramienta solicitada, con argumentos completos y sin texto adicional.")
-    if diagnostico is not None:
-        instrucciones = ("El verificador local rechazó la propuesta anterior. Diagnóstico: "
-                         + diagnostico + ". Revisa las citas, datos y gramática del contrato original. "
-                         "Emite solo una nueva llamada a la misma herramienta. No inventes datos "
-                         "ni cambies los límites. Si no es verificable, usa la abstención indicada.")
-    reintento = dict(opciones)
-    reintento["messages"] = list(opciones.get("messages", [])) + [{
-        "role": "system", "content": instrucciones}]
-    return mensaje_de_chat_completo(ai_client.chat.completions.create(**reintento),
-                                    permite_herramientas=True, seleccion=opciones.get("tool_choice"))
 
 
 def registrar_latencia_chat(etapa, inicio):
