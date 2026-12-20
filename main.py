@@ -4197,9 +4197,24 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta, *, retener_borrador=
 
 
 def consultar_bloqueo_proyecto(proyecto, *, actual=False):
-    ejecucion = ejecuciones.ultima_del_proyecto(proyecto, revisar_bloqueo=actual)
+    ejecucion = ejecuciones.ultima_del_proyecto(proyecto, revisar_bloqueo=actual, revisar_cierre=actual)
     if not ejecucion:
         return f'Todavía no hay una ejecución registrada para {proyecto}.'
+    cierre = ejecucion.get('comprobacion_cierre')
+    if cierre:
+        respuesta = [f'La última ejecución de {proyecto} quedó finalizada en el historial.',
+                     f'Comprobación actual: {cierre["verificadas"]} de {cierre["total"]} últimas expectativas por tarea coinciden.']
+        for evidencia in cierre['verificaciones']:
+            if evidencia['veredicto'] != 'verificada':
+                motivo = evidencia.get('motivo') or evidencia['veredicto']
+                observado = evidencia['estado_observado'] or 'sin evidencia actual'
+                respuesta.append(f'Paso {evidencia["paso"]} ({evidencia["tarea_id"]}): esperado '
+                                 f'{evidencia["estado_afirmado"]}, observado {observado}; {motivo.replace("_", " ")}.')
+        if cierre['estado'] != 'coincide':
+            respuesta.append('El cierre requiere revisión; no se reabrió la ejecución ni se cambiaron tareas.')
+        else:
+            respuesta.append('Coinciden las últimas expectativas autorizadas. Esto no acredita tareas ajenas al alcance.')
+        return '\n'.join(respuesta)
     espera = ejecucion['estado'] == 'espera_requisitos'
     if not espera and ejecucion['estado'] != 'bloqueada':
         return f'La última ejecución de {proyecto} figura como {ejecucion["estado"].replace("_", " ")}.'
@@ -4248,13 +4263,15 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         entrada_espacio = orden[1] + salto + cuerpo
         pregunta = entrada_espacio.rstrip()
     consulta_actual = re.fullmatch(r'¿?sigue bloquead[oa](?: (?:el |la )?([^?\n]{2,100}))?\??', pregunta, re.I)
+    consulta_cierre = re.fullmatch(r'¿?verificar cierre(?: de ([^?\n]{2,100}))?\??', pregunta, re.I)
+    consulta_actual = consulta_actual or consulta_cierre
     if consulta_actual and not (peticion.espacio_mision or peticion.espacio_envio or peticion.espacio_recuperacion):
         indicado = consulta_actual[1]
         if indicado and nombre and normalizar_recuerdo(indicado) != normalizar_recuerdo(nombre):
             raise HTTPException(422, 'Los proyectos indicados son distintos')
         proyecto = proyecto_validado(indicado or nombre) if indicado or nombre else None
         if not proyecto:
-            return {'respuesta': 'Indica el nombre del proyecto para comprobar si sigue bloqueado.'}
+            return {'respuesta': 'Indica el nombre del proyecto para comprobar su ejecución actual.'}
         return {'respuesta': consultar_bloqueo_proyecto(proyecto, actual=True)}
     if not (nombre or peticion.espacio_mision or peticion.espacio_envio or peticion.espacio_recuperacion):
         bloqueo = re.fullmatch(r'¿?qu[ée] bloquea (?:a |al |el )?([^?\n]{2,100})\??', pregunta, re.I)
@@ -5777,11 +5794,13 @@ def autorizar_comprobaciones(p: AutorizacionComprobaciones, trabajos: Background
 
 
 @app.get('/autonomia/ejecuciones')
-def consultar_ejecucion_proyecto(proyecto: str, _auth=Depends(autorizar), revisar_bloqueo: bool = False):
+def consultar_ejecucion_proyecto(proyecto: str, _auth=Depends(autorizar), revisar_bloqueo: bool = False,
+                                revisar_cierre: bool = False):
     nombre = proyecto_validado(proyecto)
     if not nombre:
         raise HTTPException(422, 'Se requiere un proyecto registrado')
-    return {'ejecucion': ejecuciones.ultima_del_proyecto(nombre, revisar_bloqueo=revisar_bloqueo)}
+    return {'ejecucion': ejecuciones.ultima_del_proyecto(nombre, revisar_bloqueo=revisar_bloqueo,
+                                                       revisar_cierre=revisar_cierre)}
 
 
 @app.get('/autonomia/ejecuciones/{eid}')
