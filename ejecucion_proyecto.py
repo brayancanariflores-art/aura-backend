@@ -20,6 +20,14 @@ ESTADOS_BLOQUE_VERIFICADO = frozenset(estado for _, estado in BLOQUES_VERIFICADO
 MAX_COMPROBACIONES_POR_RONDA = 40
 
 
+def _evidencias_de_detalle(detalle):
+    # Las lecturas de pasos anteriores forman parte del mismo comprobante
+    # durable que la lectura del paso actual; no son decisiones adicionales.
+    yield from detalle.get('revalidaciones_recuperadas', ())
+    if 'veredicto' in detalle:
+        yield detalle
+
+
 class AlcanceInvalido(ValueError):
     """La ejecución guardada no identifica un conjunto válido de pasos o su posición."""
 
@@ -186,7 +194,7 @@ class Ejecuciones:
         anticipados = self._anticipados_vigentes((e['evento'], e['detalle']) for e in historial)
         return {**dict(fila), 'alcance': alcance, 'historial': historial,
                 'esperar_finalizacion': self._esperar_finalizacion(db, fila['id']),
-                'evidencias': [e['detalle'] for e in historial if 'veredicto' in e['detalle']],
+                'evidencias': [dato for e in historial for dato in _evidencias_de_detalle(e['detalle'])],
                 'pendientes': [p for n, p in enumerate(alcance, 1) if n > fila['siguiente']
                                and (fila['modo'] == 'supervisado' or n == fila['siguiente'] + 1 or n not in anticipados)],
                 'pendientes_revalidacion': sorted(n for n in anticipados if n > fila['siguiente']),
@@ -452,6 +460,27 @@ class Ejecuciones:
                 and evidencia['estado_afirmado'] == 'completada'
                 and evidencia['estado_observado'] == 'pendiente')
 
+    def _revalidaciones_recuperadas(self, db, fila, alcance, datos, indice):
+        # Una lectura anterior que falló por contención debe volver a
+        # acreditarse en el historial si el lote actual la verificó. Sin
+        # este recibo, la interfaz mantendría como último dato el fallo.
+        if indice == 0:
+            return []
+        inicio, = db.execute("SELECT MIN(revision) FROM historial_ejecucion "
+                              "WHERE ejecucion=? AND evento='reintento_pendiente'",
+                              (fila['id'],)).fetchone()
+        if inicio is None:
+            return []
+        ultimas = {}
+        for detalle, in db.execute('SELECT detalle FROM historial_ejecucion WHERE ejecucion=? '
+                                  'AND revision>=? ORDER BY revision', (fila['id'], inicio)):
+            for dato in _evidencias_de_detalle(json.loads(detalle)):
+                ultimas[dato.get('paso')] = dato
+        return [self._evidencia_paso(fila, alcance[i], i + 1, dato=datos[i])
+                for i in range(indice)
+                if ultimas.get(i + 1, {}).get('motivo') == 'registro_ocupado'
+                and datos[i]['veredicto'] == 'verificada']
+
     def _comprobar(self, db, fila):
         try:
             alcance = self._alcance_vigente(db, fila)
@@ -481,6 +510,9 @@ class Ejecuciones:
             datos = self._leer_evidencias(fila['proyecto'], alcance[:indice + 1])
             indice = next((i for i, d in enumerate(datos) if d['veredicto'] != 'verificada'), indice)
             evidencia = self._evidencia_paso(fila, alcance[indice], indice + 1, dato=datos[indice])
+            recuperadas = self._revalidaciones_recuperadas(db, fila, alcance, datos, indice)
+            if recuperadas:
+                evidencia['revalidaciones_recuperadas'] = recuperadas
         else:
             evidencia = self._evidencia_paso(fila, alcance[indice])
         era_anticipado = indice + 1 in anticipados
