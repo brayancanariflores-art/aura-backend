@@ -8,6 +8,7 @@ import json
 import re
 import unicodedata
 from fuentes_chat import pide_omitir_busqueda
+from evidencia_literal import cita_anclada, objeto_sin_duplicados
 
 # Constante matemática, no dato inventado del enunciado.
 _PI = Decimal("3.141592653589793238462643383279502884197")
@@ -86,13 +87,27 @@ def pide_calculo(texto):
 def _numeros_citados(citas):
     datos = set()
     for cita in citas:
-        # A comma may represent a decimal or a list separator. Recognize both
-        # but never claim the textual interpretation has been verified.
-        for m in re.finditer(r"(?<!\w)[0-9]{1,30}(?:[.,][0-9]{1,30})?(?![0-9])", cita):
+        # Leer la secuencia numérica completa antes de interpretarla. No
+        # extraer operandos de trozos de un número con separadores de millares.
+        for m in re.finditer(r"(?<!\w)[0-9]+(?:[.,][0-9]+)*(?![0-9])", cita):
             literal = m.group()
-            datos.add(Fraction(literal.replace(",", ".")))
-            if "," in literal:
-                datos.update(Fraction(p) for p in literal.split(","))
+            partes = re.split(r"[.,]", literal)
+            if any(len(p) > 30 for p in partes):
+                continue
+            if re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]+", literal):
+                datos.add(Fraction(literal.replace(".", "").replace(",", ".")))
+            elif re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]+", literal):
+                datos.add(Fraction(literal.replace(",", "")))
+            elif len(partes) <= 2:
+                # La coma puede ser decimal o separar una lista; se mantiene
+                # la ambigüedad semántica explícita del resultado.
+                datos.add(Fraction(literal.replace(",", ".")))
+                if "," in literal:
+                    datos.update(Fraction(p) for p in partes)
+            elif re.fullmatch(r"[0-9]{1,3}(?:([.,])[0-9]{3})(?:\1[0-9]{3})+", literal):
+                datos.add(Fraction("".join(partes)))
+            elif "." not in literal:
+                datos.update(Fraction(p) for p in partes)
         datos.update(Fraction(_NUMEROS[m]) for m in re.findall(r"[^\W\d_]+", _normal(cita)) if m in _NUMEROS)
     return datos
 
@@ -208,7 +223,8 @@ HERRAMIENTA_CALCULO = {
         "description":"Propón una fórmula aritmética para un ejercicio autosuficiente. No inventes datos. "
             "Operaciones: +,-,*,/,**, comb(n,k), perm(n,k), media(...), varianza(...), varianza_muestral(...), "
             "desviacion(...), desviacion_muestral(...), raiz(x), pi. Usa los números literales del enunciado, "
-            "cita cada dato y escribe operaciones derivadas explícitas en vez de sus resultados intermedios. "
+            "cita cada dato completo, sin recortar números o palabras, y escribe operaciones derivadas "
+            "explícitas en vez de sus resultados intermedios. "
             "Los coeficientes convencionales 0,1,2,3,4,100 también se permiten. "
             "Si faltan datos o el modelo no cabe, envía fórmula vacía en lugar de inventarla.",
         "parameters":{"type":"object","properties":{
@@ -223,15 +239,15 @@ HERRAMIENTA_CALCULO = {
 def resolver_calculo(argumentos, pregunta):
     if not isinstance(argumentos,str) or len(argumentos)>8000:
         raise ValueError("argumentos fuera de límite")
-    try: d=json.loads(argumentos)
+    try: d=json.loads(argumentos, object_pairs_hook=objeto_sin_duplicados)
     except (ValueError,RecursionError) as exc: raise ValueError("JSON inválido") from exc
     if not isinstance(d,dict) or set(d)!={"formula","datos","supuestos","unidad"}:
         raise ValueError("estructura inválida")
     for campo in ("datos","supuestos"):
         if not isinstance(d[campo],list) or len(d[campo])>12 or any(not isinstance(i,str) or not 1<=len(i)<=250 for i in d[campo]):
             raise ValueError("datos o supuestos inválidos")
-    if not d["datos"] or any(i not in pregunta for i in d["datos"]):
-        raise ValueError("faltan citas literales del enunciado")
+    if not d["datos"] or any(not cita_anclada(i, pregunta) for i in d["datos"]):
+        raise ValueError("faltan citas literales completas del enunciado")
     if not isinstance(d["unidad"],str) or len(d["unidad"])>40:
         raise ValueError("unidad inválida")
     pasos=[]

@@ -68,6 +68,37 @@ class CalculoChat(unittest.TestCase):
         d["datos"]=["100 de 110"]
         with self.assertRaises(ValueError): resolver_calculo(json.dumps(d),q)
 
+    def test_los_operandos_no_pueden_provenir_de_citas_recortadas(self):
+        import json
+        from calculo_chat import resolver_calculo
+        q = "Calcula la media de 142.5 y 17; el sexto valor no está disponible."
+        for cita, formula in (("42", "42+17"), ("142", "142+17"),
+                              ("5 y 17", "5+17"), ("142.", "142+17")):
+            with self.subTest(cita=cita), self.assertRaises(ValueError):
+                resolver_calculo(json.dumps({"formula":formula, "datos":[cita,"17"],
+                    "supuestos":[], "unidad":""}), q)
+        # No confundir una cifra ubicada en otro valor con el mismo número
+        # realmente presente como dato completo en el enunciado.
+        q += " Usa 42 como referencia."
+        args = {"formula":"(142.5+17+42)/3", "datos":["142.5 y 17","42"],
+                "supuestos":[], "unidad":""}
+        resultado = resolver_calculo(json.dumps(args), q)["verificacion_calculo"]
+        self.assertEqual(resultado["resultado_exacto"], "403/6")
+        duplicado = json.dumps(args).replace('"formula":', '"formula":"999", "formula":', 1)
+        with self.assertRaises(ValueError):
+            resolver_calculo(duplicado, q)
+        # Los millares/decimales agrupados no generan operandos de sus partes.
+        for agrupado in ("1.234,56", "1,234.56"):
+            q2 = f"Calcula el porcentaje con {agrupado} y 17."
+            args = {"formula":"1234.56+17", "datos":[agrupado,"17"], "supuestos":[], "unidad":""}
+            self.assertEqual(resolver_calculo(json.dumps(args), q2)["verificacion_calculo"]["resultado_exacto"], "31289/25")
+            args["formula"] = "234+17"
+            with self.assertRaises(ValueError):
+                resolver_calculo(json.dumps(args), q2)
+        q2 = "Calcula la media de 11,13,19."
+        args = {"formula":"media(11,13,19)", "datos":["11,13,19"], "supuestos":[], "unidad":""}
+        self.assertEqual(resolver_calculo(json.dumps(args),q2)["verificacion_calculo"]["resultado_exacto"],"43/3")
+
     def test_raiz_aproximada_no_se_presenta_como_exacta(self):
         import json
         from calculo_chat import resolver_calculo
@@ -117,3 +148,8 @@ class CalculoChat(unittest.TestCase):
         r=env["finalizar_turno"](NS(tool_calls=None,content="CONCLUSIÓN INVENTADA"))
         self.assertEqual(r["verificacion_calculo"]["estado"],"sin_verificar")
         self.assertNotIn("CONCLUSIÓN INVENTADA",historial[-1][1])
+        env["pregunta"] = "Calcula el área de un rectángulo de 13 por 4"
+        llamada.function.arguments = args  # cita recortada "3 por 4"
+        r = env["finalizar_turno"](NS(tool_calls=[llamada],content="RESULTADO NO VERIFICADO"))
+        self.assertEqual(r["verificacion_calculo"]["estado"],"sin_verificar")
+        self.assertNotIn("RESULTADO NO VERIFICADO",historial[-1][1])

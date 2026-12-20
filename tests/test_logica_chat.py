@@ -61,6 +61,14 @@ class LogicaChat(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolver_logica(" " * 10001, "La puerta")
 
+    def test_no_confunde_fragmentos_de_palabra_con_premisas(self):
+        pregunta = "La compuerta está abierta. La luz está encendida."
+        for cita in ("puerta está abierta", "luz está encendid"):
+            with self.subTest(cita=cita), self.assertRaises(ValueError):
+                resolver_logica(self.argumentos([(cita, "P")]), pregunta)
+        resultado = resolver_logica(self.argumentos([("compuerta está abierta", "P")]), pregunta)
+        self.assertEqual(resultado["verificacion_logica"]["compatibles"], 2)
+
     def test_ruta_real_y_flujo_sin_borrador(self):
         # Extrae las funciones reales como hacen los otros controles aislados.
         tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text())
