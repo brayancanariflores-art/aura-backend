@@ -479,6 +479,57 @@ class ChatPrivado(unittest.TestCase):
                     operacion.assert_not_called()
         self.assertEqual(self.aura.listar_tareas('Proyecto Centinela', None), antes)
 
+    def test_codigo_general_y_autorizacion_directa_de_tareas(self):
+        from verificacion_codigo import pide_artefacto_codigo, pide_python_verificado
+        normalizar = self.aura.normalizar_recuerdo
+        pedidos = (
+            'Puedes crear un script JavaScript que registre una tarea en Proyecto Centinela: "Ordenar fichas ficticias"',
+            'Escribe un script Bash que explique Python y consulte el clima en internet.',
+            'Crea un script que genere un informe de las tareas del proyecto.',
+            'Crea un programa TypeScript que dibuje un diagrama SVG. Solo código.',
+        )
+        for texto in ('Crea un código QR para la feria.', 'Haz un programa de televisión sobre Python.',
+                      'Dame una función matemática.', '¿Qué es JavaScript?'):
+            self.assertFalse(pide_artefacto_codigo(normalizar(texto)), texto)
+        for texto in pedidos:
+            with self.subTest(texto=texto):
+                self.assertTrue(pide_artefacto_codigo(normalizar(texto)))
+                self.assertFalse(pide_python_verificado(normalizar(texto)))
+                cuerpo = '/* Artefacto ficticio sin ejecutar */'
+                modelo_cierre = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop',
+                    message=SimpleNamespace(content=cuerpo, tool_calls=[], refusal=None))])
+                with patch.object(self.aura.ai_client.chat.completions, 'create', return_value=modelo_cierre) as modelo, \
+                     patch.object(self.aura, 'guardar_tarea') as escritura, \
+                     patch.object(self.aura, 'listar_tareas') as lectura, \
+                     patch.object(self.aura, 'buscar_recuerdos') as memoria, \
+                     patch.object(self.aura, 'guardar_memorias_automaticas') as memoria_auto, \
+                     patch.object(self.aura, 'web_search') as web:
+                    r = self.chat.post('/chat', headers=self.headers, json={'texto': texto, 'progresivo': True})
+                    r.raise_for_status()
+                    resultado = r.json()
+                    self.assertIn(cuerpo, resultado['respuesta'])
+                    if texto.endswith('Solo código.'):
+                        self.assertEqual(resultado['respuesta'], cuerpo)
+                        self.assertNotIn('verificacion_codigo', resultado)
+                    else:
+                        self.assertEqual(resultado['verificacion_codigo'], {
+                            'estado': 'sin_verificar', 'ejecutado': False, 'lenguaje': 'no_comprobado'})
+                    modelo.assert_called_once()
+                    self.assertNotIn('tools', modelo.call_args.kwargs)
+                    self.assertNotIn('response_format', modelo.call_args.kwargs)
+                    for operacion in (escritura, lectura, memoria, memoria_auto, web):
+                        operacion.assert_not_called()
+        # El manejador de permisos tampoco confunde un informe con una tarea.
+        with patch.object(self.aura, 'guardar_tarea') as escritura:
+            for texto in (*pedidos, 'Autorizo crear un informe de una tarea en Proyecto Centinela: "Ordenar fichas ficticias"'):
+                self.assertIsNone(self.aura.registrar_tarea_natural_verificada(texto))
+            escritura.assert_not_called()
+        resultado = self.aura.registrar_tarea_natural_verificada(
+            'Autorizo crear una tarea en Proyecto Centinela: "Localizar una caja"')
+        self.assertEqual(resultado['estado_tarea'], 'pendiente')
+        self.assertTrue(resultado['duplicada'])
+        self.assertFalse(resultado['cambios'])
+
     def test_segunda_ronda_solicitada_con_diagnostico_del_compilador(self):
         def respuesta(codigo):
             mensaje = SimpleNamespace(refusal=None, content=json.dumps({'codigo': codigo}))
