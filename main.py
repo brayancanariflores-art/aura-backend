@@ -4118,6 +4118,18 @@ class RespuestaModeloIncompleta(ValueError):
         self.sin_llamada = sin_llamada
 
 
+class RecuperacionModeloInterrumpida(Exception):
+    """Fallo del proveedor durante una revisión; nunca contiene su respuesta cruda."""
+    def __init__(self, estado, codigo, mensaje, diagnostico=None):
+        self.estado = estado
+        self.codigo = codigo
+        if diagnostico is None:
+            mensaje += " No se completó la recuperación de la respuesta."
+        else:
+            mensaje += " La revisión del rechazo local quedó interrumpida: " + diagnostico + "."
+        super().__init__(mensaje)
+
+
 def mensaje_de_chat_completo(completion, *, permite_herramientas=False, seleccion=None):
     opcion = next(iter(completion.choices), None)
     motivo = getattr(opcion, "finish_reason", None)
@@ -4144,24 +4156,31 @@ def mensaje_de_chat_completo(completion, *, permite_herramientas=False, seleccio
 
 def recuperar_modelo_incompleto(opciones, *, diagnostico=None, sin_llamada=False):
     """Único reintento no progresivo; mantiene herramientas y alcance original."""
+    try:
+        return _recuperar_propuesta_local(opciones, diagnostico=diagnostico, sin_llamada=sin_llamada)
+    except RespuestaModeloIncompleta:
+        # El finalizador produce un diagnóstico explícito sin inventar resultados.
+        return SimpleNamespace(tool_calls=None, content=None)
+    except (APIConnectionError, APIStatusError) as error:
+        # Una revisión interrumpida por el proveedor no es una segunda propuesta
+        # inválida. Conserva el rechazo local (si lo hubo), el código de error
+        # público y el turno para que el cliente pueda reintentar.
+        estado, codigo, mensaje = diagnostico_proveedor_chat(error)
+        raise RecuperacionModeloInterrumpida(estado, codigo, mensaje, diagnostico) from None
+
+
+def _recuperar_propuesta_local(opciones, *, diagnostico, sin_llamada):
     from calculo_chat import ERROR_CITAS
     if diagnostico == ERROR_CITAS:
         from ciclo_herramientas import revisar_citas_calculo
-        try:
-            respuesta = revisar_citas_calculo(opciones, ai_client.chat.completions.create,
-                                               mensaje_de_chat_completo)
-        except (RespuestaModeloIncompleta, APIConnectionError, APIStatusError):
-            return SimpleNamespace(tool_calls=None, content=None)
+        respuesta = revisar_citas_calculo(opciones, ai_client.chat.completions.create,
+                                           mensaje_de_chat_completo)
         if respuesta is not None:
             return respuesta
     if sin_llamada:
         from ciclo_herramientas import pedir_argumentos_locales
-        try:
-            return pedir_argumentos_locales(opciones, ai_client.chat.completions.create,
-                                             mensaje_de_chat_completo)
-        except (RespuestaModeloIncompleta, APIConnectionError, APIStatusError) as error:
-            logger.warning("verificador_chat fase=json error=%s", type(error).__name__)
-            return SimpleNamespace(tool_calls=None, content=None)
+        return pedir_argumentos_locales(opciones, ai_client.chat.completions.create,
+                                         mensaje_de_chat_completo)
     instrucciones = ("La respuesta anterior no terminó. Emite únicamente la llamada "
                      "a la herramienta solicitada, con argumentos completos y sin texto adicional.")
     if diagnostico is not None:
@@ -4172,18 +4191,8 @@ def recuperar_modelo_incompleto(opciones, *, diagnostico=None, sin_llamada=False
     reintento = dict(opciones)
     reintento["messages"] = list(opciones.get("messages", [])) + [{
         "role": "system", "content": instrucciones}]
-    try:
-        return mensaje_de_chat_completo(ai_client.chat.completions.create(**reintento),
-                                        permite_herramientas=True, seleccion=opciones.get("tool_choice"))
-    except RespuestaModeloIncompleta:
-        # El finalizador produce un diagnóstico explícito sin inventar resultados.
-        return SimpleNamespace(tool_calls=None, content=None)
-    except (APIConnectionError, APIStatusError) as error:
-        if diagnostico is None:
-            raise
-        # Conserva el rechazo local aunque la revisión no llegue a contestar.
-        logger.warning("Revisión de herramienta interrumpida (%s)", type(error).__name__)
-        return SimpleNamespace(tool_calls=None, content=None)
+    return mensaje_de_chat_completo(ai_client.chat.completions.create(**reintento),
+                                    permite_herramientas=True, seleccion=opciones.get("tool_choice"))
 
 
 def registrar_latencia_chat(etapa, inicio):
@@ -4211,6 +4220,8 @@ def finalizar_memoria_chat(pregunta, etapa="memoria"):
 
 def diagnostico_proveedor_chat(exc):
     """Contrato público acotado: no reenviar texto, cuerpos ni credenciales del proveedor."""
+    if isinstance(exc, RecuperacionModeloInterrumpida):
+        return exc.estado, exc.codigo, str(exc)
     if isinstance(exc, AuthenticationError):
         return 502, "proveedor_autenticacion", "El proveedor del modelo rechazó la autenticación."
     if isinstance(exc, RateLimitError):
@@ -4272,7 +4283,7 @@ def generar_flujo_chat(opciones, finalizar_turno, pregunta, *, retener_borrador=
         yield linea({"fin": True, **estado_auxiliar})
     except RespuestaModeloIncompleta as exc:
         yield linea({"error": str(exc)})
-    except (APIConnectionError, APIStatusError) as exc:
+    except (APIConnectionError, APIStatusError, RecuperacionModeloInterrumpida) as exc:
         _, codigo, mensaje = diagnostico_proveedor_chat(exc)
         logger.warning("Chat progresivo rechazado por proveedor: %s", codigo)
         yield linea({"error": mensaje, "codigo_error": codigo})
@@ -4341,7 +4352,7 @@ def errores_modelo_chat():
         yield
     except RespuestaModeloIncompleta as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except (APIConnectionError, APIStatusError) as exc:
+    except (APIConnectionError, APIStatusError, RecuperacionModeloInterrumpida) as exc:
         estado, codigo, mensaje = diagnostico_proveedor_chat(exc)
         logger.warning("Chat rechazado por proveedor: %s", codigo)
         raise HTTPException(status_code=estado, detail=mensaje,
