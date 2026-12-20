@@ -183,6 +183,8 @@ class ChatPrivado(unittest.TestCase):
         rechazada = propuesta("7/(7+9)", fin="content_filter")
         negativa = propuesta("7/(7+9)", negativa="No puedo responder")
         for inicial, nueva, total, esperado in (
+                (propuesta("7/(7+9)", fin="stop"), None, 1, "aritmetica_verificada"),
+                (propuesta("999/(7+9)", fin="stop"), mala, 2, "sin_verificar"),
                 (mala, buena, 2, "aritmetica_verificada"),
                 (mala, mala, 2, "sin_verificar"),
                 (vacia, None, 1, "sin_verificar"),
@@ -225,7 +227,7 @@ class ChatPrivado(unittest.TestCase):
                     self.assertEqual(evidencia["estado"], esperado)
                     if progresivo:
                         self.assertEqual(json.loads(r.text.splitlines()[-1]), {"fin": True})
-                    if inicial is mala:
+                    if inicial is mala or (inicial.choices[0].finish_reason == "stop" and total == 2):
                         recibo = evidencia["revision_herramienta"]
                         self.assertEqual(recibo["estado"], "corregida" if nueva is buena else "sin_verificar")
                         self.assertIn("operando", recibo["diagnostico_inicial"])
@@ -239,6 +241,55 @@ class ChatPrivado(unittest.TestCase):
                         self.assertNotIn("revision_herramienta", evidencia)
                     self.assertEqual(historial.call_count, 2)
                     memoria.assert_called_once()
+
+    def test_stop_no_habilita_llamadas_externas_ni_propuestas_parciales(self):
+        mensaje = SimpleNamespace(content="texto", tool_calls=[SimpleNamespace(function=None)])
+        for motivo, seleccion in (("stop", "auto"), ("stop", None), ("length", {
+                "type": "function", "function": {"name": "resolver_logica"}}),
+                ("stop", {"type": "function", "function": {"name": "web_search"}})):
+            with self.subTest(motivo=motivo, seleccion=seleccion), self.assertRaises(
+                    self.aura.RespuestaModeloIncompleta):
+                self.aura.mensaje_de_chat_completo(SimpleNamespace(choices=[
+                    SimpleNamespace(message=mensaje, finish_reason=motivo)]),
+                    permite_herramientas=True, seleccion=seleccion)
+
+    def test_chat_formaliza_enunciados_completos_sin_proveedor_ni_memorias(self):
+        isla = ("Determina la solución lógica de esta isla. Solo hay dos habitantes, A y B. "
+                "Cada uno o siempre dice la verdad o siempre miente. A afirma «Todos somos mentirosos». "
+                "B afirma «Exactamente uno de nosotros dice la verdad». ¿Quién dice la verdad? "
+                "Justifica si hay una solución única.")
+        directa = ("Determina en lógica proposicional si de estas dos premisas se deduce Q. "
+                   "Premisa 1: si P entonces Q. Premisa 2: P es verdadera. Verifica la conclusión.")
+        inversa = directa.replace("se deduce Q", "se deduce P").replace("P es verdadera", "Q es verdadera")
+        extraccion = ("Determina la probabilidad de extraer una ficha azul al azar de una bolsa "
+                      "con 7 fichas azules y 9 fichas rojas.")
+        with patch.object(self.aura, "ai_client", None), \
+             patch.object(self.aura, "guardar_memorias_automaticas") as memoria, \
+             patch.object(self.aura, "buscar_recuerdos") as recuerdos, \
+             patch.object(self.aura, "guardar_en_historial") as historial, \
+             patch.object(self.aura, "web_search") as web:
+            for pregunta, campo, esperado in (
+                    (isla, "valores_fijos", {"A": False, "B": True}),
+                    (directa, "valores_fijos", {"P": True, "Q": True}),
+                    (inversa, "compatibles", 2),
+                    (extraccion, "resultado_exacto", "7/16")):
+                for progresivo in (False, True):
+                    with self.subTest(pregunta=pregunta, progresivo=progresivo):
+                        historial.reset_mock()
+                        r = self.chat.post("/chat", headers=self.headers,
+                                           json={"texto": pregunta, "progresivo": progresivo})
+                        self.assertEqual(r.status_code, 200)
+                        contenido = r.json()
+                        clave = "verificacion_calculo" if pregunta == extraccion else "verificacion_logica"
+                        self.assertEqual(contenido[clave][campo], esperado)
+                        self.assertEqual(contenido[clave]["origen"], "gramatica_local")
+                        if pregunta == inversa:
+                            self.assertEqual(contenido[clave]["objetivo"]["estado"], "indeterminado")
+                        self.assertEqual(historial.call_count, 2)
+                        historial.assert_called_with("assistant", contenido["respuesta"])
+            memoria.assert_not_called()
+            recuerdos.assert_not_called()
+            web.assert_not_called()
 
     def test_chat_recupera_propuesta_ausente_sin_publicar_prosa(self):
         from contextlib import nullcontext
@@ -260,7 +311,7 @@ class ChatPrivado(unittest.TestCase):
         isla = ("Determina la solución lógica de esta isla. Cada habitante siempre dice la verdad "
                 "o siempre miente. A afirma «Todos somos mentirosos». "
                 "B afirma «Exactamente uno de nosotros dice la verdad». ¿Quién dice la verdad?")
-        deduccion = ("Determina en lógica proposicional si se deduce Q. "
+        deduccion = ("Determina en lógica proposicional si se deduce Q a partir de las condiciones dadas. "
                      "Premisa 1: si P entonces Q. Premisa 2: P es verdadera.")
         variables = lambda ids: [{"id": i, "significado": f"{i} es veraz"} for i in ids]
         a = dict(variables=variables("AB"), premisas=[
