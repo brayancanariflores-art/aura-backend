@@ -66,7 +66,11 @@ def pide_calculo(texto):
         return False
     # Explicit source requests are handled first by procesar_chat. An offline
     # instruction must not disable a compatible local verification tool.
-    offline = pide_omitir_busqueda(texto) or bool(re.search(r"\bsin internet\s*[.!?]*$", t))
+    # A bare suffix can also describe the population ("hogares sin
+    # internet"). Only treat it as an instruction here with supplied operands.
+    offline = pide_omitir_busqueda(texto) or (
+        bool(re.search(r"\bsin internet\s*[.!?]*$", t)) and len(_OPERANDO.findall(t)) >= 2
+    )
     if re.search(r"\b(?:internet|web|fuentes)\b", t) and not offline:
         return False
     # Factual inflation/current-statistics questions stay outside this tool

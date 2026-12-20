@@ -44,6 +44,7 @@ class CalculoChat(unittest.TestCase):
             "¿Cuál es la probabilidad de lluvia hoy?",
             "¿Cuál es la probabilidad de lluvia hoy entre las 3 y 5?",
             "¿Cuál es el porcentaje de inflación actual en 2026?",
+            "¿Cuál es el porcentaje de hogares sin internet?",
             "Busca en internet y calcula el porcentaje de inflación actual",
             "Calcula y dibuja el área de un terreno de 5 por 7 sin internet",
         ):
