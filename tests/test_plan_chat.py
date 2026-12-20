@@ -242,6 +242,32 @@ class ChatPrivado(unittest.TestCase):
                     self.assertEqual(historial.call_count, 2)
                     memoria.assert_called_once()
 
+    def test_chat_recupera_cifras_completas_no_operandos_recortados(self):
+        # El proveedor simulado propone primero un fragmento de un decimal
+        # (antes pasaba) y después la expresión con el valor íntegro.
+        pregunta = "Calcula el porcentaje de 12,75 sobre 17."
+        def propuesta(formula):
+            argumentos = dict(formula=formula, datos=["12,75", "17"],
+                              supuestos=[], unidad="%")
+            llamada = SimpleNamespace(function=SimpleNamespace(
+                name="resolver_calculo", arguments=json.dumps(argumentos)))
+            return SimpleNamespace(choices=[SimpleNamespace(finish_reason="tool_calls",
+                message=SimpleNamespace(tool_calls=[llamada], content="BORRADOR NO COMPROBADO"))])
+        with patch.object(self.aura.ai_client.chat.completions, "create",
+                side_effect=[propuesta("75/17*100"), propuesta("12.75/17*100")]) as modelo, \
+             patch.object(self.aura, "guardar_memorias_automaticas"), \
+             patch.object(self.aura, "guardar_en_historial"), \
+             patch.object(self.aura, "web_search") as web:
+            r = self.chat.post("/chat", headers=self.headers, json={"texto":pregunta})
+            r.raise_for_status()
+        dato = r.json()["verificacion_calculo"]
+        self.assertEqual(dato["resultado_exacto"], "75")
+        self.assertEqual(dato["revision_herramienta"]["estado"], "corregida")
+        self.assertIn("operando", dato["revision_herramienta"]["diagnostico_inicial"])
+        self.assertNotIn("BORRADOR NO COMPROBADO", r.text)
+        self.assertEqual(modelo.call_count, 2)
+        web.assert_not_called()
+
     def test_recupera_citas_numericas_solo_del_turno(self):
         from contextlib import nullcontext
         from types import SimpleNamespace as NS

@@ -10,7 +10,7 @@ from evidencia_literal import objeto_sin_duplicados
 
 def revisar_citas_calculo(opciones, crear, obtener_mensaje):
     """Nueva fórmula sin historial ni propuesta previa. La fuente solo puede ser el turno."""
-    from calculo_chat import operandos_literales, proponer_con_operandos
+    from calculo_chat import FORMATO_CIFRAS, operandos_literales, proponer_con_operandos
     mensajes = opciones.get("messages", [])
     if (opciones.get("tool_choice") != {"type": "function", "function": {"name": "resolver_calculo"}}
             or not mensajes or mensajes[-1].get("role") != "user"):
@@ -25,7 +25,7 @@ def revisar_citas_calculo(opciones, crear, obtener_mensaje):
         "campos. Escribe los operandos originales y las operaciones, nunca el resultado precalculado. "
         "Se admiten +, -, *, /, **, pi, raiz(x), comb(n,k), perm(n,k), media(...), varianza(...), "
         "varianza_muestral(...), desviacion(...) y desviacion_muestral(...). "
-        "Si falta información entrega una fórmula vacía. Cifras del enunciado: " + json.dumps(citas))
+        + FORMATO_CIFRAS + " Si falta información entrega una fórmula vacía. Cifras del enunciado: " + json.dumps(citas))
     propuesta = obtener_mensaje(crear(
         model=opciones["model"], response_format={"type": "json_object"},
         messages=[{"role": "system", "content": instruccion}, mensajes[-1]]))
