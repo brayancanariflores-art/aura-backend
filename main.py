@@ -890,17 +890,52 @@ def comando_memoria(pregunta):
     return None
 
 
-def guardar_en_historial(rol, contenido):
+def guardar_en_historial(rol, contenido, *, fuentes_web=()):
     if rol not in ("user", "assistant") or not isinstance(contenido, str):
         return
     try:
         with conectar_historial() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 "INSERT INTO historial (rol, contenido) VALUES (?, ?)",
                 (rol, contenido),
             )
+            if rol == "assistant" and fuentes_web:
+                # Registro interno separado del texto del modelo. Se crea en la
+                # misma transacción y no entra en el contexto conversacional.
+                conn.execute(
+                    "INSERT INTO historial (rol, contenido) VALUES (?, ?)",
+                    ("fuentes_web", json.dumps({
+                        "respuesta_id": cursor.lastrowid,
+                        "fuentes": list(dict.fromkeys(fuentes_web)),
+                    }, ensure_ascii=False)),
+                )
     except sqlite3.Error:
         logger.exception("No se pudo guardar el historial")
+
+
+def cargar_ultimas_fuentes_web():
+    """Recupera solamente fuentes registradas por una búsqueda del servidor."""
+    try:
+        with conectar_historial() as conn:
+            fila = conn.execute("""
+                SELECT h.id, h.rol, f.contenido
+                FROM historial h
+                LEFT JOIN historial f ON f.id = h.id + 1 AND f.rol = 'fuentes_web'
+                WHERE h.rol IN ('user', 'assistant')
+                ORDER BY h.id DESC LIMIT 1
+            """).fetchone()
+        if not fila or fila[1] != "assistant" or not fila[2]:
+            return []
+        registro = json.loads(fila[2])
+        if not isinstance(registro, dict) or registro.get("respuesta_id") != fila[0]:
+            return []
+        fuentes = registro.get("fuentes")
+        if not isinstance(fuentes, list) or not all(isinstance(f, str) and f.strip() for f in fuentes):
+            return []
+        return fuentes
+    except (sqlite3.Error, ValueError, TypeError):
+        logger.warning("No se pudo recuperar la procedencia de las fuentes web")
+        return []
 
 
 def cargar_historial_reciente(limite=10):
@@ -983,7 +1018,9 @@ def web_search(query, ahora=None):
         texto = (resultado.output_text or "").strip()
         if not texto:
             return "Encontré fuentes, pero no pude generar un resumen fiable."
-        texto += SECCION + "\n".join(
+        # El cuerpo generado no es el registro de fuentes: elimina las listas
+        # y enlaces que haya escrito el modelo antes de añadir las anotaciones.
+        texto = sin_citas(texto) + SECCION + "\n".join(
             f"- {titulo}: {url}" for url, titulo in fuentes.items()
         )
         return texto
@@ -4414,6 +4451,14 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         guardar_en_historial("user", pregunta)
         guardar_en_historial("assistant", directa)
         return {"respuesta": directa}
+    mostrar_fuentes, pide_anteriores = pedido_fuentes(pregunta)
+    if pide_anteriores:
+        fuentes = cargar_ultimas_fuentes_web()
+        respuesta = "\n".join(fuentes) if fuentes else "No tengo fuentes de búsqueda verificables guardadas para esa respuesta."
+        guardar_en_historial("user", pregunta)
+        guardar_en_historial("assistant", respuesta + (SECCION + respuesta if fuentes else ""),
+                             fuentes_web=fuentes)
+        return {"respuesta": respuesta}
     if ai_client is None:
         raise HTTPException(status_code=503, detail="OpenAI no esta configurado en el servidor")
 
@@ -4423,15 +4468,6 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         requiere_web = requiere_busqueda_directa(pregunta)
         ejercicio_local = ejercicio_textual(pregunta)
         restriccion = restriccion_creativa(pregunta)
-        mostrar_fuentes, pide_anteriores = pedido_fuentes(pregunta)
-        if pide_anteriores:
-            historial = cargar_historial_reciente(limite=1)
-            anterior = historial[-1]["content"] if historial and historial[-1]["role"] == "assistant" else ""
-            fuentes = anterior.rpartition(SECCION)[2] if SECCION in anterior else ""
-            respuesta = fuentes or "No tengo un enlace guardado para esa respuesta."
-            guardar_en_historial("user", pregunta)
-            guardar_en_historial("assistant", respuesta + (SECCION + fuentes if fuentes else ""))
-            return {"respuesta": respuesta}
         historial = cargar_historial_reciente(limite=10)
         if not mostrar_fuentes and pide_dibujo_viga(normal_pregunta, historial):
             resultado = responder_con_diagrama(ai_client, MODEL, historial, pregunta)
@@ -4455,7 +4491,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         if permite_busqueda and (requiere_web or mostrar_fuentes):
             respuesta_web = web_search(pregunta, ahora)
             guardar_en_historial("user", pregunta)
-            guardar_en_historial("assistant", respuesta_web)
+            _, separador, lista = respuesta_web.rpartition(SECCION)
+            guardar_en_historial("assistant", respuesta_web, fuentes_web=lista.splitlines() if separador else ())
             return {"respuesta": respuesta_web if mostrar_fuentes else sin_citas(respuesta_web)}
 
         if proyecto_ambiguo:
@@ -4719,11 +4756,12 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     incluir_proyecto=not pide_mencionar_proyectos_una_vez(normal_pregunta),
                 )
             guardar_en_historial("user", pregunta)
-            assistant_reply = sin_citas(assistant_reply) if fuentes_consultadas else assistant_reply
+            if fuentes_consultadas or (not mostrar_fuentes and SECCION in assistant_reply):
+                assistant_reply = sin_citas(assistant_reply)
             registro = assistant_reply
             if fuentes_consultadas:
                 registro += SECCION + "\n".join(dict.fromkeys(fuentes_consultadas))
-            guardar_en_historial("assistant", registro)
+            guardar_en_historial("assistant", registro, fuentes_web=fuentes_consultadas)
             resultado = {"respuesta": assistant_reply}
             if sintesis_interrumpida:
                 resultado["verificacion_web"] = {
