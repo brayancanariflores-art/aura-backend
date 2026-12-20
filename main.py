@@ -4529,11 +4529,14 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
     try:
         # Solo consultas inequívocamente externas usan la ruta rápida.
         # Los ejercicios sobre texto literal no son consultas de actualidad.
-        requiere_web = requiere_busqueda_directa(pregunta)
+        # Una descripción de lo que hará un programa no autoriza a AURA a
+        # realizar esa acción. La generación de un módulo se verifica localmente.
+        codigo_local = not mostrar_fuentes and pide_python_verificado(normal_pregunta)
+        requiere_web = not codigo_local and requiere_busqueda_directa(pregunta)
         ejercicio_local = ejercicio_textual(pregunta)
         restriccion = restriccion_creativa(pregunta)
         historial = cargar_historial_reciente(limite=10)
-        if not mostrar_fuentes and pide_dibujo_viga(normal_pregunta, historial):
+        if not codigo_local and not mostrar_fuentes and pide_dibujo_viga(normal_pregunta, historial):
             resultado = responder_con_diagrama(ai_client, MODEL, historial, pregunta)
             if resultado is not None:
                 guardar_en_historial("user", pregunta)
@@ -4547,11 +4550,12 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             r"\b(?:en internet|por internet|en la web|fuentes? externas?|noticias de (?:hoy|ayer)|"
             r"fuentes? publicas?|busqueda web|busqueda externa)\b", normal_pregunta)
         # Un ejercicio proposicional no necesita enviar sus premisas a internet.
-        logica_local = bool(not proyecto_actual and not proyecto_ambiguo and not ejercicio_local
+        logica_local = bool(not codigo_local and not proyecto_actual and not proyecto_ambiguo and not ejercicio_local
                             and not requiere_web and not mostrar_fuentes and pide_logica_proposicional(pregunta))
-        calculo_local = bool(not proyecto_actual and not proyecto_ambiguo and not ejercicio_local
+        calculo_local = bool(not codigo_local and not proyecto_actual and not proyecto_ambiguo and not ejercicio_local
                              and not logica_local and not requiere_web and not mostrar_fuentes and pide_calculo(pregunta))
-        permite_busqueda = not (ejercicio_local or analisis_local or logica_local or calculo_local or pide_omitir_busqueda(pregunta))
+        permite_busqueda = not (codigo_local or ejercicio_local or analisis_local or logica_local or calculo_local
+                               or pide_omitir_busqueda(pregunta))
         if permite_busqueda and (requiere_web or mostrar_fuentes):
             respuesta_web = web_search(pregunta, ahora)
             guardar_en_historial("user", pregunta)
@@ -4701,7 +4705,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 "Si no hay datos suficientes o no se puede expresar el cálculo, no inventes números."})
         messages.append({"role": "user", "content": pregunta})
 
-        if pide_python_verificado(normal_pregunta):
+        if codigo_local:
             resultado = generar_python_verificado(ai_client, MODEL, messages)
             guardar_en_historial("user", pregunta)
             guardar_en_historial("assistant", resultado["respuesta"])

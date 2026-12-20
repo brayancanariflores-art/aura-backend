@@ -393,6 +393,42 @@ class ChatPrivado(unittest.TestCase):
                     self.assertNotIn(codigo, dato['respuesta'])
                 modelo.assert_called_once()
 
+    def test_seleccion_codigo_sin_orden_de_verificacion_y_sin_busqueda(self):
+        from verificacion_codigo import pide_python_verificado
+        from texto_chat import requiere_busqueda_directa
+        # Una acción descrita en el futuro script no se ejecuta desde el chat.
+        pedidos = (
+            "Escribe una función en Python que ordene valores.",
+            "Crea un script Python que consulta datos ficticios en internet.",
+            "¿Puedes crear una clase Python que valide registros?",
+        )
+        self.assertTrue(requiere_busqueda_directa(pedidos[1]))
+        for texto in ("Explica cómo se usa Python.", "Escribe un poema sobre Python y verifica sus versos.",
+                      "Escribe un programa JavaScript que explique Python.", "Escribe un script Python, solo código."):
+            self.assertFalse(pide_python_verificado(self.aura.normalizar_recuerdo(texto)), texto)
+        fuente = 'raise RuntimeError("no ejecutar el módulo")'
+        for pedido, cuerpo, estado in (
+                *[(p, json.dumps({"codigo": fuente}), "compila") for p in pedidos],
+                (pedidos[0], '{"codigo":"x = 1","codigo":"y = 2"}', "sin_verificar")):
+            with self.subTest(pedido=pedido, estado=estado):
+                mensaje = SimpleNamespace(content=cuerpo, refusal=None)
+                cierre = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason="stop")])
+                with patch.object(self.aura.ai_client.chat.completions, "create", return_value=cierre) as modelo, \
+                     patch.object(self.aura, "web_search") as web, \
+                     patch.object(self.aura, "guardar_memorias_automaticas"):
+                    r = self.chat.post("/chat", headers=self.headers, json={"texto": pedido, "progresivo": True})
+                    r.raise_for_status()
+                    datos = r.json()
+                    evidencia = datos["verificacion_codigo"]
+                    self.assertEqual(evidencia["estado"], estado)
+                    self.assertFalse(evidencia["ejecutado"])
+                    self.assertEqual(fuente in datos["respuesta"], estado == "compila")
+                    self.assertNotIn("x = 1", datos["respuesta"])
+                    self.assertNotIn("y = 2", datos["respuesta"])
+                    modelo.assert_called_once()
+                    self.assertEqual(modelo.call_args.kwargs["response_format"], {"type": "json_object"})
+                    web.assert_not_called()
+
     def test_segunda_ronda_solicitada_con_diagnostico_del_compilador(self):
         def respuesta(codigo):
             mensaje = SimpleNamespace(refusal=None, content=json.dumps({'codigo': codigo}))
