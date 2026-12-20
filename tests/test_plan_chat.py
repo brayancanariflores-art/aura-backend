@@ -480,6 +480,52 @@ class ChatPrivado(unittest.TestCase):
             respuesta.output[0].content[0].annotations = [danada]
             self.assertIn('No pude obtener fuentes verificables', enviar('Busca noticias sobre el lote ficticio'))
 
+    def test_fuentes_solo_de_busqueda_registrada_no_del_texto_del_modelo(self):
+        # Una respuesta del proveedor (o una fila antigua) puede imitar el
+        # encabezado de fuentes: eso no demuestra que se haya consultado nada.
+        falsa = '- Referencia ficticia: https://example.test/falsa'
+        real = '- Muestra: https://example.test/real'
+        borrador = SimpleNamespace(content='Texto de ejemplo' + self.aura.SECCION + falsa,
+                                   tool_calls=[])
+        anotacion = SimpleNamespace(url='https://example.test/real', title='Muestra')
+        busqueda = SimpleNamespace(status='completed',
+            output_text='Dato consultado' + self.aura.SECCION + falsa,
+            output=[SimpleNamespace(content=[SimpleNamespace(annotations=[anotacion])])])
+        def enviar(texto):
+            r = self.chat.post('/chat', headers=self.headers, json={'texto': texto})
+            r.raise_for_status()
+            return r.json()['respuesta']
+        with patch.object(self.aura.ai_client.chat.completions, 'create',
+                          return_value=SimpleNamespace(choices=[SimpleNamespace(
+                              message=borrador, finish_reason='stop')])) as modelo, \
+             patch.object(self.aura.ai_client.responses, 'create', return_value=busqueda) as buscar, \
+             patch.object(self.aura, 'guardar_memorias_automaticas'):
+            inicial = enviar('Responde sin internet: explica la observación ficticia.')
+            self.assertEqual(inicial, 'Texto de ejemplo')
+            self.assertNotIn(falsa, inicial)
+            no_fuentes = enviar('Dame las fuentes')
+            self.assertIn('No tengo fuentes de búsqueda verificables', no_fuentes)
+            self.assertNotIn(falsa, no_fuentes)
+            buscar.assert_not_called()
+            modelo.assert_called_once()
+            consultada = enviar('Dame las fuentes sobre el lote ficticio')
+            self.assertEqual(consultada, 'Dato consultado' + self.aura.SECCION + real)
+            self.assertNotIn(falsa, consultada)
+            # La evidencia interna no se inyecta como otro mensaje del modelo.
+            self.assertEqual(self.aura.cargar_historial_reciente(1)[0]['role'], 'assistant')
+            with patch.object(self.aura, 'ai_client', None):
+                self.assertEqual(enviar('Dame las fuentes'), real)
+                self.assertEqual(enviar('Dame las fuentes'), real)
+                # Una fila histórica sin marca del servidor no se avala, y no
+                # se sustituye por evidencia de un turno anterior.
+                self.aura.guardar_en_historial('assistant', 'Fila antigua' + self.aura.SECCION + falsa)
+                otra = enviar('Dame las fuentes')
+                self.assertIn('No tengo fuentes de búsqueda verificables', otra)
+                self.assertNotIn(falsa, otra)
+                self.assertNotIn(real, otra)
+            buscar.assert_called_once()
+            modelo.assert_called_once()
+
     def test_busqueda_interrumpida_no_avala_un_resumen(self):
         cita = SimpleNamespace(url='https://example.org/muestra', title='Muestra')
         parcial = SimpleNamespace(status='incomplete', output_text='Conclusión sin terminar',
