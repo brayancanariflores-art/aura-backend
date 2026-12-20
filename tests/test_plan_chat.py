@@ -128,6 +128,46 @@ class ChatPrivado(unittest.TestCase):
             self.assertIn('valores exactos de ambos miembros coinciden', enviar('Estado del espacio de trabajo')['respuesta'])
             modelo.assert_not_called()
 
+    def test_chat_distingue_cuota_del_proveedor_de_fallo_de_conexion(self):
+        import httpx
+        from openai import RateLimitError, APITimeoutError, APIConnectionError, AuthenticationError
+        req = httpx.Request("POST", "https://proveedor.invalid/v1/chat/completions")
+        def api_error(tipo, estado, codigo, mensaje):
+            return tipo(mensaje + " DATO_INTERNO_NO_PUBLICAR",
+                        response=httpx.Response(estado, request=req), body={"code": codigo})
+        casos = (
+            (api_error(RateLimitError, 429, "insufficient_quota", "Error de cuota"), 503, "proveedor_cuota"),
+            (api_error(RateLimitError, 429, None, "You have no credits remaining"), 503, "proveedor_cuota"),
+            (api_error(RateLimitError, 429, "rate_limit_exceeded", "Demasiadas solicitudes"), 503, "proveedor_limite"),
+            (api_error(AuthenticationError, 401, "invalid_api_key", "Clave rechazada"), 502, "proveedor_autenticacion"),
+            (APITimeoutError(request=req), 504, "proveedor_tiempo"),
+            (APIConnectionError(request=req), 502, "proveedor_conexion"),
+        )
+        for exc, estado, codigo in casos:
+            for progresivo in (False, True):
+                with self.subTest(codigo=codigo, progresivo=progresivo), \
+                     patch.object(self.aura.ai_client.chat.completions, "stream", side_effect=exc) as flujo, \
+                     patch.object(self.aura.ai_client.chat.completions, "create", side_effect=exc) as modelo, \
+                     patch.object(self.aura, "guardar_memorias_automaticas") as memorias, \
+                     patch.object(self.aura, "guardar_en_historial") as historial:
+                    r = self.chat.post("/chat", headers=self.headers, json={
+                        "texto": "Ejercicio hipotético, no realices cambios. Calcula qué porcentaje representa 37e-2 de 1,48.",
+                        "progresivo": progresivo})
+                    if progresivo:
+                        r.raise_for_status()
+                        evento, = [json.loads(x) for x in r.text.splitlines()]
+                        self.assertEqual(evento["codigo_error"], codigo)
+                        self.assertIn("error", evento)
+                        self.assertNotIn("respuesta", evento)
+                    else:
+                        self.assertEqual(r.status_code, estado)
+                        self.assertEqual(r.headers["X-Aura-Codigo-Error"], codigo)
+                        self.assertIn("detail", r.json())
+                    self.assertNotIn("DATO_INTERNO_NO_PUBLICAR", r.text)
+                    self.assertEqual(flujo.call_count + modelo.call_count, 1)
+                    memorias.assert_not_called()
+                    historial.assert_not_called()
+
     def test_chat_calculo_verificado_sin_publicar_borrador(self):
         from contextlib import nullcontext
         pregunta = "¿Cuál es la probabilidad de extraer una ficha azul de una bolsa con 7 azules y 9 rojas?"
