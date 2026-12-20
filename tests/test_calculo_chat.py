@@ -2,6 +2,7 @@ import unittest
 from fractions import Fraction
 from decimal import Decimal
 from calculo_chat import calcular, pide_calculo
+from ciclo_herramientas import ejecutar_herramienta_local
 
 class CalculoChat(unittest.TestCase):
     def test_condicional_y_combinatoria(self):
@@ -138,7 +139,7 @@ class CalculoChat(unittest.TestCase):
                 self.assertEqual(eval(selector,env_selector),esperado)
         pregunta="Calcula el área de un rectángulo de 3 por 4"
         env=dict(logica_local=False,calculo_local=True,pregunta=pregunta,resolver_calculo=resolver_calculo,
-                 guardar_en_historial=lambda *a: historial.append(a))
+                 ejecutar_herramienta_local=ejecutar_herramienta_local, guardar_en_historial=lambda *a: historial.append(a))
         exec(compile(ast.Module(body=[cierre],type_ignores=[]),"<route>","exec"),env)
         args=json.dumps({"formula":"3*4","datos":["3 por 4"],"supuestos":[],"unidad":"unidades cuadradas"})
         llamada=NS(function=NS(name="resolver_calculo",arguments=args))
