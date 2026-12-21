@@ -85,6 +85,72 @@ class ChatPrivado(unittest.TestCase):
         cls.aura.guardar_tarea('Proyecto Centinela', 'Localizar una caja')
         cls.aura.guardar_tarea('Estrella Azul', 'Separar una referencia ajena')
 
+    def test_turno_aislado_no_lee_ni_escribe_datos_persistentes(self):
+        # La autorización sigue siendo obligatoria y el modo no permite espacios persistentes.
+        from contextlib import ExitStack, nullcontext
+        operaciones = (
+            "guardar_en_historial", "guardar_memorias_automaticas", "cargar_historial_reciente",
+            "buscar_recuerdos", "resolver_referencia_proyecto", "procesar_cambio_explicito",
+            "comando_memoria", "comando_tareas", "espacio_persistente", "buscar_documentos_locales",
+            "registrar_tarea_natural_verificada", "proyectos_mencionados", "cargar_ultimas_fuentes_web",
+        )
+        mensaje = SimpleNamespace(content="Respuesta sintética para comprobar el aislamiento.", tool_calls=[])
+        cierre = SimpleNamespace(choices=[SimpleNamespace(message=mensaje, finish_reason="stop")])
+
+        class Flujo:
+            def __iter__(self):
+                yield SimpleNamespace(type="content.delta", delta=mensaje.content)
+
+            def get_final_completion(self):
+                return cierre
+
+        with ExitStack() as stack:
+            llamadas_prohibidas = [
+                stack.enter_context(patch.object(self.aura, nombre, side_effect=AssertionError(nombre)))
+                for nombre in operaciones
+            ]
+            modelo = stack.enter_context(patch.object(
+                self.aura.ai_client.chat.completions, "create", return_value=cierre))
+            flujo = stack.enter_context(patch.object(
+                self.aura.ai_client.chat.completions, "stream", return_value=nullcontext(Flujo())))
+            for texto, esperado, extras in (
+                ("¿Cuánto es 13 × 7? No guardes memorias.", "91", {}),
+                ("¿Cuántas erres hay en ferrocarrilería?", "5", {"aislado": True}),
+                ("¿Cuánto es 1/4 + 1/2? No modifiques memorias.", "3/4", {"progresivo": True}),
+            ):
+                with self.subTest(texto=texto):
+                    r = self.chat.post("/chat", headers=self.headers, json={"texto": texto, **extras})
+                    r.raise_for_status()
+                    self.assertIn(esperado, r.json()["respuesta"])
+            modelo.assert_not_called()
+            flujo.assert_not_called()
+
+            # No pasa a comandos reales aun cuando el usuario mencione una operación autorizada.
+            r = self.chat.post("/chat", headers=self.headers, json={
+                "texto": "Explica el sonido de una campana. No guardes memorias.",
+                "aislado": True, "espacio_proyecto": "Proyecto Centinela"})
+            self.assertEqual(r.status_code, 422)
+            for progresivo in (False, True):
+                r = self.chat.post("/chat", headers=self.headers, json={
+                    "texto": "Explica el sonido de una campana. No actualices memorias.",
+                    "progresivo": progresivo})
+                r.raise_for_status()
+                if progresivo:
+                    eventos = [json.loads(linea) for linea in r.text.splitlines()]
+                    self.assertEqual(eventos[-1], {"fin": True})
+                    self.assertIn({"respuesta": mensaje.content}, eventos)
+                    mensajes = flujo.call_args.kwargs["messages"]
+                else:
+                    self.assertEqual(r.json(), {"respuesta": mensaje.content})
+                    mensajes = modelo.call_args.kwargs["messages"]
+                self.assertEqual(mensajes[-1], {
+                    "role": "user", "content": "Explica el sonido de una campana."})
+                self.assertIn("turno aislado", mensajes[0]["content"])
+                self.assertNotIn("Proyecto Centinela", str(mensajes))
+                self.assertNotIn("Estrella Azul", str(mensajes))
+            for llamada in llamadas_prohibidas:
+                llamada.assert_not_called()
+
     def test_chat_elige_aritmetica_exacta_sin_pedir_un_bloque(self):
         from espacio_chat import resolver_espacio
         with patch.object(self.aura.ai_client.chat.completions, 'create') as modelo, \
