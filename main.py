@@ -975,7 +975,7 @@ def buscar_en_base_vectorial(pregunta_usuario):
         return ""
 
 
-def web_search(query, ahora=None):
+def web_search(query, ahora=None, *, propagar_error_proveedor=False):
     """Búsqueda web con fuentes trazables; no inventar citas ni URLs."""
     if not isinstance(query, str) or not query.strip():
         return "No se proporcionó una consulta válida."
@@ -1030,6 +1030,10 @@ def web_search(query, ahora=None):
         )
         return texto
     except Exception as exc:
+        # La consulta directa usa el contrato de error del chat. En un lote, una
+        # consulta fallida no debe cancelar las demás ni descartar sus fuentes.
+        if propagar_error_proveedor and isinstance(exc, (APIConnectionError, APIStatusError)):
+            raise
         logger.warning("Búsqueda web fallida (%s)", type(exc).__name__)
         return "No pude consultar internet en este momento. Inténtalo de nuevo; no inventaré resultados."
 
@@ -4224,15 +4228,28 @@ def diagnostico_proveedor_chat(exc):
     if isinstance(exc, AuthenticationError):
         return 502, "proveedor_autenticacion", "El proveedor del modelo rechazó la autenticación."
     if isinstance(exc, RateLimitError):
-        # Los proveedores compatibles pueden no incluir un code estructurado.
-        # Solo se consulta su valor o una señal de cuota conocida; no se publica
-        # ni registra el cuerpo del error.
+        generico = "El proveedor del modelo no tiene cuota disponible."
+        cuotas = {
+            "insufficient_quota": generico,
+            "billing_hard_limit_reached": generico,
+            "credits_exhausted": generico,
+            "credit_balance_exhausted": "Se agotaron los créditos prepagados de la organización.",
+            "organization_usage_limit_exceeded": "La organización alcanzó su límite de uso de la API.",
+            "organization_spend_limit_exceeded": "La organización alcanzó su límite mensual de gasto.",
+            "project_spend_limit_exceeded": "El proyecto alcanzó su límite mensual de gasto.",
+            "api_key_spend_limit_exceeded": "La clave de API alcanzó su límite mensual de gasto.",
+        }
         codigo = getattr(exc, "code", None)
-        cuota = (codigo in ("insufficient_quota", "billing_hard_limit_reached", "credits_exhausted")
-                 or "no credits remaining" in str(exc)[:2000].casefold())
-        if cuota:
-            return 503, "proveedor_cuota", "El proveedor del modelo no tiene cuota disponible."
-        return 503, "proveedor_limite", "El proveedor del modelo alcanzó un límite de uso temporal."
+        # Registrar exclusivamente códigos reconocidos, nunca el cuerpo ni
+        # códigos desconocidos del proveedor.
+        if isinstance(codigo, str) and codigo in cuotas:
+            logger.warning("proveedor_cuota codigo=%s", codigo)
+            return 503, "proveedor_cuota", cuotas[codigo]
+        if codigo == "rate_limit_exceeded":
+            return 503, "proveedor_limite", "El proveedor del modelo alcanzó un límite de uso temporal."
+        if getattr(exc, "type", None) == "insufficient_quota" or "no credits remaining" in str(exc)[:2000].casefold():
+            return 503, "proveedor_cuota", generico
+        return 503, "proveedor_limite", "El proveedor del modelo informó un límite de uso sin especificar la causa."
     if isinstance(exc, APITimeoutError):
         return 504, "proveedor_tiempo", "El proveedor del modelo no respondió a tiempo."
     if isinstance(exc, APIConnectionError):
@@ -4721,7 +4738,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
         permite_busqueda = not (codigo_solicitado or ejercicio_local or analisis_local or logica_local or calculo_local
                                or pide_omitir_busqueda(pregunta))
         if permite_busqueda and (requiere_web or mostrar_fuentes):
-            respuesta_web = web_search(pregunta, ahora)
+            respuesta_web = web_search(pregunta, ahora, propagar_error_proveedor=True)
             guardar_en_historial("user", pregunta)
             _, separador, lista = respuesta_web.rpartition(SECCION)
             fuentes = lista.splitlines() if separador and lista.strip() else []

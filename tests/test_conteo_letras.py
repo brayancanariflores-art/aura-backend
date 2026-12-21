@@ -33,6 +33,25 @@ class ConteoLetras(unittest.TestCase):
         self.assertEqual(responder_conteo_letras('¿Cuántas veces aparece la letra erre en la frase "Río rojo"?'), respuesta)
         self.assertIsNone(responder_conteo_letras('¿Cuántas r hay en la frase "Río rojo"? Después tradúcela.'))
 
+    def test_nombres_de_letras_en_preguntas_directas(self):
+        for nombre, letra, palabra in (
+            ('erres', 'r', 'ferrocarrilería'), ('letras erre', 'r', 'carrera'),
+            ('eses', 's', 'Mississippi'), ('eñes', 'ñ', 'niño'),
+            ('enes', 'n', 'niño'), ('haches', 'h', 'Hacha'), ('efes', 'f', 'sol'),
+            ('letras eme', 'm', 'Mamá'), ('íes', 'i', 'indicio'),
+            ('equis', 'x', 'xilófono'), ('dobles uves', 'w', 'web'),
+        ):
+            with self.subTest(nombre=nombre, palabra=palabra):
+                pregunta = f'¿Cuántas {nombre} hay en {palabra}?'
+                esperado = responder_conteo_letras(f'¿Cuántas {letra} hay en {palabra}?')
+                self.assertIsNotNone(esperado)
+                self.assertEqual(responder_conteo_letras(pregunta), esperado)
+        frase = '¿Cuántas erres contiene la frase «Río rojo»?'
+        self.assertIn('Posiciones de r: 1, 4.', responder_conteo_letras(frase))
+        for consulta in ('¿Cuántas palabras hay en casa?', '¿Cuántas redes tiene Ana?',
+                         '¿Cuántas erres hay en río y en perro?', '¿Cuántas "erres" hay en perro?'):
+            self.assertIsNone(responder_conteo_letras(consulta))
+
     def test_no_intercepta_otras_consultas(self):
         for pregunta in ["Cuántas tareas hay en proyecto", "Cuántas r hay en strawberry y en raspberry", "Cuántas 3 hay en 333", "Cuenta las letras de esta frase"]:
             self.assertIsNone(responder_conteo_letras(pregunta))

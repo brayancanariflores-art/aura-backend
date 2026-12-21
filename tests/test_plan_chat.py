@@ -168,6 +168,44 @@ class ChatPrivado(unittest.TestCase):
                     memorias.assert_not_called()
                     historial.assert_not_called()
 
+    def test_chat_limita_diagnosticos_y_registros_de_cuota(self):
+        import httpx
+        req = httpx.Request("POST", "https://proveedor.invalid/v1/chat/completions")
+        for codigo, pista in (
+            ("credit_balance_exhausted", "créditos prepagados"),
+            ("organization_usage_limit_exceeded", "organización alcanzó su límite de uso"),
+            ("organization_spend_limit_exceeded", "organización alcanzó su límite mensual de gasto"),
+            ("project_spend_limit_exceeded", "proyecto alcanzó su límite mensual de gasto"),
+            ("api_key_spend_limit_exceeded", "clave de API alcanzó su límite mensual de gasto"),
+            ("billing_hard_limit_reached", "cuota disponible"),
+            ("credits_exhausted", "cuota disponible"),
+            ("rate_limit_exceeded", "temporal"),
+            ("CODIGO_NO_PUBLICAR", "sin especificar"),
+            ({"interno": "CODIGO_NO_PUBLICAR"}, "sin especificar"),
+            (None, "cuota disponible"),
+        ):
+            cuerpo = {"code": codigo}
+            if codigo is None:
+                cuerpo["type"] = "insufficient_quota"
+            error = self.aura.RateLimitError("DETALLE_INTERNO_NO_PUBLICAR",
+                response=httpx.Response(429, request=req), body=cuerpo)
+            esperado = "proveedor_limite" if pista in ("temporal", "sin especificar") else "proveedor_cuota"
+            with self.subTest(codigo=codigo), self.assertLogs(self.aura.logger, "WARNING") as registro, \
+                 patch.object(self.aura.ai_client.chat.completions, "stream", side_effect=error), \
+                 patch.object(self.aura, "guardar_en_historial") as historial:
+                r = self.chat.post("/chat", headers=self.headers, json={
+                    "texto": "Explica el origen de las estaciones del año.", "progresivo": True})
+                r.raise_for_status()
+                evento, = [json.loads(x) for x in r.text.splitlines()]
+                self.assertEqual(evento["codigo_error"], esperado)
+                self.assertIn(pista, evento["error"])
+                logs = "\n".join(registro.output)
+                self.assertNotIn("NO_PUBLICAR", r.text + logs)
+                if esperado == "proveedor_cuota" and codigo:
+                    self.assertIn("codigo=" + codigo, logs)
+                    self.assertNotIn(codigo, r.text)
+                historial.assert_not_called()
+
     def test_chat_no_confunde_fallo_de_recuperacion_con_propuesta_invalida(self):
         from contextlib import nullcontext
         import httpx
@@ -1081,6 +1119,27 @@ class ChatPrivado(unittest.TestCase):
             buscar.assert_called_once()
             modelo.assert_called_once()
 
+    def test_busqueda_directa_conserva_el_diagnostico_del_proveedor(self):
+        import httpx
+        req = httpx.Request("POST", "https://proveedor.invalid/v1/responses")
+        for codigo, esperado in (("insufficient_quota", "proveedor_cuota"),
+                                 ("rate_limit_exceeded", "proveedor_limite")):
+            error = self.aura.RateLimitError("DETALLE_INTERNO_NO_PUBLICAR",
+                response=httpx.Response(429, request=req), body={"code": codigo})
+            for progresivo in (False, True):
+                with self.subTest(codigo=codigo, progresivo=progresivo), \
+                     patch.object(self.aura.ai_client.responses, "create", side_effect=error) as crear, \
+                     patch.object(self.aura, "guardar_memorias_automaticas") as memorias, \
+                     patch.object(self.aura, "guardar_en_historial") as historial:
+                    r = self.chat.post("/chat", headers=self.headers, json={
+                        "texto": "Busca noticias sobre el lote ficticio", "progresivo": progresivo})
+                    self.assertEqual(r.status_code, 503)
+                    self.assertEqual(r.headers["X-Aura-Codigo-Error"], esperado)
+                    self.assertNotIn("DETALLE_INTERNO_NO_PUBLICAR", r.text)
+                    crear.assert_called_once()
+                    memorias.assert_not_called()
+                    historial.assert_not_called()
+
     def test_busqueda_interrumpida_no_avala_un_resumen(self):
         cita = SimpleNamespace(url='https://example.org/muestra', title='Muestra')
         parcial = SimpleNamespace(status='incomplete', output_text='Conclusión sin terminar',
@@ -1095,6 +1154,33 @@ class ChatPrivado(unittest.TestCase):
             'consultas_con_fuentes': 0, 'consultas_sin_fuentes': 1,
             'consultas_omitidas': 0, 'solicitudes_invalidas': 0,
         })
+
+    def test_busqueda_con_error_de_cuota_conserva_las_otras_fuentes(self):
+        import httpx
+        req = httpx.Request("POST", "https://proveedor.invalid/v1/responses")
+        error = self.aura.RateLimitError("DETALLE_INTERNO_NO_PUBLICAR",
+            response=httpx.Response(429, request=req), body={"code": "project_spend_limit_exceeded"})
+        llamadas = [dict(id=q, type="function", function=dict(
+            name="web_search", arguments=json.dumps({"query": q}))) for q in ("uno", "dos")]
+        mensaje = SimpleNamespace(tool_calls=[SimpleNamespace(id=t["id"], function=SimpleNamespace(
+            **t["function"])) for t in llamadas], model_dump=lambda **_: {
+                "role": "assistant", "tool_calls": llamadas})
+        respuestas = [SimpleNamespace(choices=[SimpleNamespace(message=m, finish_reason=fin)]) for m, fin in (
+            (mensaje, "tool_calls"), (SimpleNamespace(content="Dato de muestra."), "stop"))]
+        cita = SimpleNamespace(url="https://example.org/muestra", title="Muestra")
+        buena = SimpleNamespace(status="completed", output_text="Dato de muestra.",
+                                output=[SimpleNamespace(content=[SimpleNamespace(annotations=[cita])])])
+        with patch.object(self.aura.ai_client.chat.completions, "create", side_effect=respuestas) as modelo, \
+             patch.object(self.aura.ai_client.responses, "create", side_effect=[buena, error]) as buscar, \
+             patch.object(self.aura, "guardar_memorias_automaticas"):
+            r = self.chat.post("/chat", headers=self.headers, json={"texto": "Describe el lote de muestra."})
+            r.raise_for_status()
+            self.assertEqual(buscar.call_count, 2)
+            self.assertEqual(r.json()["verificacion_web"]["estado"], "parcial")
+            self.assertEqual(r.json()["verificacion_web"]["consultas_con_fuentes"], 1)
+            self.assertNotIn("DETALLE_INTERNO_NO_PUBLICAR", r.text + str(modelo.call_args))
+            fuentes = self.chat.post("/chat", headers=self.headers, json={"texto": "Dame las fuentes"})
+            self.assertEqual(fuentes.json()["respuesta"], "- Muestra: https://example.org/muestra")
 
     def test_plan_de_busquedas_comparte_evidencia_y_limita_ejecuciones(self):
         llamadas = [dict(id=str(i), type='function', function=dict(

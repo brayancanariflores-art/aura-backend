@@ -36,6 +36,21 @@ class TestHablantes(unittest.TestCase):
         otra = q.replace('“X no miente.”', 'Ambos mentimos.').replace('"Y dice la verdad"', 'Y miente')
         self.assertEqual(self.verificar(otra)['valores_fijos'], {'X': True, 'Y': False})
 
+    def test_cuantificador_sobre_los_dos_habitantes(self):
+        # El dominio ya está cerrado por el enunciado. La cita se mantiene literal.
+        for cantidad in ('Exactamente uno', 'Solo uno', 'Al menos uno', 'Ninguno'):
+            for accion in ('dice la verdad', 'miente'):
+                original = ISLA.replace('Exactamente uno de nosotros dice la verdad',
+                                        f'{cantidad} de nosotros {accion}')
+                esperado = self.verificar(original)
+                for alcance in ('', ' de los dos', ' de nosotros dos'):
+                    with self.subTest(cantidad=cantidad, accion=accion, alcance=alcance):
+                        variante = original.replace(' de nosotros', alcance)
+                        self.assertEqual(self.verificar(variante), esperado)
+
+        for alcance in (' de ellos tres', ' de los visitantes', ' de nosotros y C'):
+            self.assertIsNone(formalizar_hablantes(ISLA.replace(' de nosotros', alcance)))
+
     def test_rechaza_ambiguedad_y_condiciones_extra(self):
         for q in (None, ISLA + ' A es veraz.', ISLA.replace('Solo hay', 'No hay'),
                   ISLA.replace('dos habitantes, A y B', 'tres habitantes, A, B y C'),
