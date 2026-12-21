@@ -31,8 +31,10 @@ def _contenido(frase, ids):
 
     plural = re.fullmatch(r'(todos|ambos|los dos)(?: nosotros)? (somos mentirosos|'
                           r'somos veraces|mentimos|decimos la verdad)', frase)
+    # _ENUNCIADO ya restringe el universo a exactamente dos personas.
     singular = re.fullmatch(r'(exactamente uno|solo uno|sólo uno|al menos uno|ninguno)'
-                            r' de nosotros (dice la verdad|es veraz|miente|es mentiroso)', frase)
+                            r'(?: de (?:nosotros(?: dos)?|los dos))? '
+                            r'(dice la verdad|es veraz|miente|es mentiroso)', frase)
     if not (plural or singular):
         return None
     cantidad, predicado = (plural or singular).groups()

@@ -16,6 +16,21 @@ _NOMBRES = {
     "pe": "p", "cu": "q", "erre": "r", "ere": "r", "ese": "s", "te": "t",
     "uve": "v", "doble uve": "w", "equis": "x", "ye": "y", "i griega": "y", "zeta": "z",
 }
+_PLURALES = {nombre + "s": letra for nombre, letra in _NOMBRES.items()
+             if " " not in nombre and not nombre.endswith("s")}
+_PLURALES.update({"aes": "a", "es": "e", "íes": "i", "oes": "o", "úes": "u",
+                  "equis": "x", "dobles uves": "w", "íes griegas": "y"})
+_NOMBRE_DIRECTO = re.compile(
+    r"^(¿?cu[aá]ntas\s+)(letras?\s+)?([^\W\d_]{2,12}(?:\s+(?:uves?|griegas?))?)(?=\s)", re.I)
+
+
+def _abreviar_nombre(m):
+    # No reinterpretar cadenas entre comillas ni adivinar nombres desconocidos.
+    nombre = " ".join(m[3].casefold().split())
+    letra = _PLURALES.get(nombre) or (_NOMBRES.get(nombre) if m[2] else None)
+    return m[1] + letra if letra else m[0]
+
+
 _NOMBRE_LETRA = r"""["'“”‘’«»]?([^\W\d_]{1,12}(?: (?:uve|griega))?)["'“”‘’«»]?"""
 _SEPARACION = re.compile(
     r"(?<=[?!.])\s*(?:separa(?:r)?(?:\s+la\s+palabra|\s+las\s+letras)?\s+"
@@ -32,6 +47,7 @@ def responder_conteo_letras(texto):
     texto = unicodedata.normalize("NFC", texto.strip())
     texto = re.sub(r"^(?:aura[, :]+|por favor[, :]+)", "", texto, flags=re.I)
     texto = _SEPARACION.sub("", texto)
+    texto = _NOMBRE_DIRECTO.sub(_abreviar_nombre, texto)
     # A quoted span is a literal, not a request to infer spelling or search.
     frase = (
         r"""(?:(?:la|el|esta|este)\s+(?:frase|texto|oraci[oó]n|palabra)\s*)?"""
