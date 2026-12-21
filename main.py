@@ -4920,7 +4920,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                 "Si no hay datos suficientes o no se puede expresar el cálculo, no inventes números."})
         messages.append({"role": "user", "content": pregunta})
 
-        def finalizar_turno(response_message, *, revisar=None):
+        def finalizar_turno(response_message, *, revisar=None, aislado=False):
             if logica_local or calculo_local:
                 # La ruta elige una herramienta permitida; el ciclo contrasta
                 # sus argumentos antes de publicar cualquier respuesta.
@@ -4935,8 +4935,9 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                                     aviso="No pude verificar un cálculo para este enunciado con el método disponible. "
                                           "No presentaré un resultado numérico como comprobado.")
                 resultado = ejecutar_herramienta_local(response_message, pregunta, revisar=revisar, **contrato)
-                registrar_turno("user", pregunta)
-                registrar_turno("assistant", resultado["respuesta"])
+                if not aislado:
+                    guardar_en_historial("user", pregunta)
+                    guardar_en_historial("assistant", resultado["respuesta"])
                 return resultado
             fuentes_consultadas = []
             sintesis_interrumpida = False
@@ -5024,13 +5025,15 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
                     proyecto_actual, tareas_contexto,
                     incluir_proyecto=not pide_mencionar_proyectos_una_vez(normal_pregunta),
                 )
-            registrar_turno("user", pregunta)
+            if not aislado:
+                guardar_en_historial("user", pregunta)
             if fuentes_consultadas or (not mostrar_fuentes and SECCION in assistant_reply):
                 assistant_reply = sin_citas(assistant_reply)
             registro = assistant_reply
             if fuentes_consultadas:
                 registro += SECCION + "\n".join(dict.fromkeys(fuentes_consultadas))
-            registrar_turno("assistant", registro, fuentes_web=fuentes_consultadas)
+            if not aislado:
+                guardar_en_historial("assistant", registro, fuentes_web=fuentes_consultadas)
             resultado = {"respuesta": assistant_reply}
             if response_message.tool_calls:
                 # Una consulta con fuentes no certifica la totalidad de los hechos.
@@ -5081,7 +5084,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
 
             candidato, errores_finales = generar_texto_verificado(restriccion, generar_candidato)
             if candidato is not None:
-                return finalizar_turno(candidato)
+                return finalizar_turno(candidato, aislado=aislado)
             respuesta = "No conseguí un texto que cumpla todas las restricciones verificables. No lo presentaré como correcto."
             if errores_finales:
                 respuesta += " Última comprobación: " + "; ".join(errores_finales) + "."
@@ -5100,7 +5103,8 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             opciones.update(tools=TOOLS, tool_choice="auto")
         if peticion.progresivo:
             return StreamingResponse(
-                generar_flujo_chat(opciones, finalizar_turno, pregunta, retener_borrador=(logica_local or calculo_local), aislado=aislado),
+                generar_flujo_chat(opciones, lambda mensaje, **kwargs: finalizar_turno(mensaje, aislado=aislado, **kwargs),
+                                  pregunta, retener_borrador=(logica_local or calculo_local), aislado=aislado),
                 media_type="application/x-ndjson",
                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
             )
@@ -5119,7 +5123,7 @@ def procesar_chat(peticion: PeticionChat, _auth=Depends(autorizar)):
             mensaje = recuperar_modelo_incompleto(opciones, sin_llamada=exc.sin_llamada)
         revisar = (lambda diagnostico: recuperar_modelo_incompleto(opciones, diagnostico=diagnostico)
                    ) if revision_disponible else None
-        resultado = finalizar_turno(mensaje, revisar=revisar)
+        resultado = finalizar_turno(mensaje, revisar=revisar, aislado=aislado)
         registrar_latencia_chat("finalizar", inicio_finalizar)
         if not aislado:
             resultado.update(finalizar_memoria_chat(pregunta))
